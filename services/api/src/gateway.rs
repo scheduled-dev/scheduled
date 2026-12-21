@@ -7,7 +7,7 @@ use axum::{
     routing::{get, post},
 };
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier};
 use scheduled_contracts::failure::Failure;
 use scheduled_postgres::{
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::convert::Infallible;
-use std::io::{self, BufReader};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -415,12 +415,14 @@ async fn recover(
 }
 
 pub(crate) fn certificates(pem: &[u8]) -> io::Result<Vec<CertificateDer<'static>>> {
-    rustls_pemfile::certs(&mut BufReader::new(pem)).collect()
+    CertificateDer::pem_slice_iter(pem)
+        .map(|result| result.map_err(|_| io::Error::other("Invalid certificate PEM")))
+        .collect()
 }
 
 pub(crate) fn key(pem: &[u8]) -> io::Result<PrivateKeyDer<'static>> {
-    rustls_pemfile::private_key(&mut BufReader::new(pem))?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "private key missing"))
+    PrivateKeyDer::from_pem_slice(pem)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid private key PEM"))
 }
 
 #[expect(deprecated, reason = "Use the workspace's pinned Rustls provider.")]
