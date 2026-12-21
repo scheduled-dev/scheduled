@@ -18,6 +18,7 @@ LANES = {
         "wire": ["bash", "contracts/tooling/check-wire-tools.sh", BASELINE],
         "foundation": ["just", "verify-foundation"],
         "bindings": ["bash", "contracts/tooling/check-bindings.sh", "core"],
+        "inventory": ["just", "inventory"],
         "coverage": [
             "cargo",
             "llvm-cov",
@@ -37,6 +38,8 @@ LANES = {
         "linux-doctor": ["bash", "tools/check-linux-doctor.sh"],
         "linux-harness": ["bash", "tools/check-linux-harness.sh"],
         "linux-topology": ["just", "test-integration"],
+        "linux-authority-coverage": ["just", "test-authority-coverage"],
+        "linux-four-company": ["just", "test-e2e"],
     },
 }
 
@@ -51,6 +54,25 @@ def git(*args):
 
 def digest(file):
     return sha256(file.read_bytes()).hexdigest()
+
+
+def expected_artifacts(directory, stage):
+    artifacts = {f"{stage}/output.log"}
+    if stage in {"coverage", "linux-authority-coverage"}:
+        artifacts.add(f"{stage}/coverage.json")
+    if stage == "inventory":
+        artifacts.add("inventory/inventory.json")
+        boms = json.loads((directory / "inventory/inventory.json").read_text())["sboms"]
+        if "python.cdx.json" not in boms or len(boms) < 2:
+            raise Blocked("inventory: required SBOMs are missing")
+        for name, checksum in boms.items():
+            if Path(name).name != name or not name.endswith(".cdx.json"):
+                raise Blocked("inventory: invalid SBOM filename")
+            artifact = f"inventory/{name}"
+            if digest(directory / artifact) != checksum:
+                raise Blocked("inventory: SBOM digest did not match")
+            artifacts.add(artifact)
+    return artifacts
 
 
 def record(lane, directory):
@@ -89,8 +111,15 @@ def record(lane, directory):
                 )
                 status = 3
         artifacts = {str(log.relative_to(directory)): digest(log)}
-        if stage == "coverage" and coverage.is_file():
-            artifacts[str(coverage.relative_to(directory))] = digest(coverage)
+        if not status:
+            try:
+                artifacts = {
+                    name: digest(directory / name)
+                    for name in expected_artifacts(directory, stage)
+                }
+            except (Blocked, OSError, KeyError, TypeError, json.JSONDecodeError) as error:
+                print(f"{lane}/{stage}: {error}", file=sys.stderr)
+                status = 3
         results[stage] = {"command": invocation, "exit": status, "artifacts": artifacts}
         print(f"{lane}/{stage} exit {status}", flush=True)
         if status:
@@ -143,9 +172,7 @@ def compare(receipts, revision, tree):
                 or result["command"] != invocation
             ):
                 raise Blocked(f"{lane}/{stage}: required stage did not pass")
-            expected = {f"{stage}/output.log"}
-            if stage == "coverage":
-                expected.add(f"{stage}/coverage.json")
+            expected = expected_artifacts(path.parent, stage)
             if result["artifacts"].keys() != expected:
                 raise Blocked(f"{lane}/{stage}: evidence artifacts are incomplete")
             for name, checksum in result["artifacts"].items():

@@ -49,6 +49,9 @@ test-integration lane='foundation':
 test-e2e:
     bash scripts/check-fixture-stack.sh four-company
 
+test-authority-coverage:
+    bash scripts/check-fixture-stack.sh authority coverage
+
 test-harness:
     uv run --locked --no-python-downloads python -B tests/harness/qualify.py
 
@@ -69,6 +72,9 @@ benchmark:
 
 verify lane='core':
     uv run --locked --no-python-downloads python -B tools/verify.py run {{quote(lane)}}
+
+inventory:
+    uv run --locked --all-packages --no-python-downloads python -B tools/inventory.py
 
 verify-foundation: format lint test
     uv run --locked --no-python-downloads python -B tools/check-layout.py

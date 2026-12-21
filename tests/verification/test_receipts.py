@@ -28,10 +28,20 @@ class ReceiptTests(unittest.TestCase):
                 log.parent.mkdir(parents=True)
                 log.write_text("Test-only receipt fixture.\n")
                 artifacts = {relative: verify.digest(log)}
-                if stage == "coverage":
+                if stage in {"coverage", "linux-authority-coverage"}:
                     coverage = log.with_name("coverage.json")
                     coverage.write_text("{}\n")
                     artifacts[f"{stage}/coverage.json"] = verify.digest(coverage)
+                if stage == "inventory":
+                    boms = {}
+                    for name in ("python.cdx.json", "scheduled-api.cdx.json"):
+                        bom = log.with_name(name)
+                        bom.write_text("{}\n")
+                        boms[name] = verify.digest(bom)
+                        artifacts[f"inventory/{name}"] = boms[name]
+                    inventory = log.with_name("inventory.json")
+                    inventory.write_text(json.dumps({"sboms": boms}))
+                    artifacts["inventory/inventory.json"] = verify.digest(inventory)
                 results[stage] = {
                     "command": invocation,
                     "exit": 0,
