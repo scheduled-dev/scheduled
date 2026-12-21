@@ -1,6 +1,7 @@
 //! PostgreSQL storage for the Scheduled server.
 
 pub mod notes;
+pub mod processors;
 pub mod tenant;
 pub mod trust;
 

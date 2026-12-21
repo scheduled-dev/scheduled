@@ -1,3 +1,4 @@
+use scheduled_postgres::processors::{self, Admission, Decision, Destination};
 use scheduled_postgres::tenant::{Actor, Purpose, Tenant};
 use sqlx::{PgConnection, PgPool};
 use std::num::NonZeroU32;
@@ -234,4 +235,93 @@ async fn shares_disclose_only_the_current_named_excerpt() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn processor_admission_requires_current_audited_consent() {
+    let pool = pool().await;
+    let actor = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x11),
+        device: Uuid::from_u128(0x11),
+        membership_epoch: 2,
+        device_epoch: 4,
+    };
+    let route = Uuid::from_u128(0x71);
+    let destination = |region| Destination {
+        route,
+        source: Uuid::from_u128(0x73),
+        provider: "synthetic",
+        region,
+        purpose: "extraction",
+        data_class: "mail",
+    };
+    assert!(
+        processors::eligible(&pool, actor, destination("canada-fixture"), true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let allow = || Decision::Allow {
+        terms_digest: [0xab; 32],
+        expires_unix: 4_070_908_800,
+    };
+    assert!(
+        processors::decide(&pool, actor, Uuid::from_u128(0x72), 0, allow())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        processors::decide(&pool, actor, route, 1, allow())
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        processors::eligible(&pool, actor, destination("canada-fixture"), true)
+            .await
+            .unwrap(),
+        Some(Admission {
+            consent_version: 2,
+            source_epoch: 9
+        })
+    );
+    assert!(
+        processors::eligible(&pool, actor, destination("unknown-region"), true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        processors::eligible(&pool, actor, destination("canada-fixture"), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        processors::decide(&pool, actor, route, 1, allow())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        processors::decide(&pool, actor, route, 2, Decision::Revoke)
+            .await
+            .unwrap(),
+        Some(3)
+    );
+    assert!(
+        processors::eligible(&pool, actor, destination("canada-fixture"), true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1))
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
