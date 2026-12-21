@@ -1,5 +1,11 @@
 [workspace]
-members = ["services/api", "services/connectors"]
+members = [
+    "crates/client/scheduled-client",
+    "crates/core/scheduled-types",
+    "crates/server/scheduled-postgres",
+    "services/api",
+    "services/connectors",
+]
 resolver = "3"
 
 [workspace.package]

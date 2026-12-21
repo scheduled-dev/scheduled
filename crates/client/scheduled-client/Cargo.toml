@@ -1,0 +1,10 @@
+[package]
+name = "scheduled-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+scheduled-types = { path = "../../core/scheduled-types" }
