@@ -3,8 +3,8 @@ set -euo pipefail
 
 lane=${1:-foundation}
 case "$lane" in
-    foundation | tenant) ;;
-    *) printf '%s\n' 'Select foundation or tenant.' >&2; exit 2 ;;
+    foundation | tenant | enrollment) ;;
+    *) printf '%s\n' 'Select foundation, tenant or enrollment.' >&2; exit 2 ;;
 esac
 
 out="${EXTBUILD_OUTPUT_DIR:-$PWD/target/local-stack}"
@@ -29,9 +29,9 @@ project="scheduled-fixture-$suffix"
 compose=(env -i "PATH=$PATH" "HOME=$HOME" "DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}" docker --context "$context" compose --project-name "$project" --env-file "$run/env" -f infra/local/compose.yml)
 cleanup() {
     if [[ -f "$run/env" ]]; then
-        "${compose[@]}" --profile optional --profile probe down --volumes --remove-orphans
+        "${compose[@]}" --profile optional --profile probe --profile enrollment down --volumes --remove-orphans
     fi
-    rm -f -- "$run/env" "$run/database_password" "$run/application_password" "$run/application_url"
+    rm -f -- "$run/env" "$run/database_password" "$run/application_password" "$run/application_url" "$run/enrollment_password" "$run/enrollment_url"
     rmdir -- "$run"
 }
 trap cleanup EXIT
@@ -42,18 +42,25 @@ docker --context "$context" run --rm \
     --mount "type=bind,src=$out,dst=/output" \
     --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
     --workdir /review "$image" cargo build --locked -p scheduled-api -p scheduled-connectors
-if [[ "$lane" == tenant ]]; then
+if [[ "$lane" != foundation ]]; then
+    if [[ "$lane" == tenant ]]; then
+        tests=(-p scheduled-postgres --test tenant)
+        artifact=tenant
+    else
+        tests=(-p scheduled-api --bin scheduled-api)
+        artifact=scheduled-api
+    fi
     docker --context "$context" run --rm \
         --mount "type=bind,src=$PWD,dst=/review,readonly" \
         --mount "type=bind,src=$out,dst=/output" \
         --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
         --workdir /review "$image" \
-        cargo test --locked -p scheduled-postgres --test tenant --no-run --message-format=json > "$out/tenant-build.jsonl"
-    executable=$(jq -er -s '[.[]|select(.reason=="compiler-artifact" and .target.name=="tenant" and .executable!=null)|.executable] | if length==1 then .[0] else error("Missing tenant test executable") end' "$out/tenant-build.jsonl")
-    cp "$out/${executable#/output/}" "$out/target/debug/scheduled-test-tenant"
+        cargo test --locked "${tests[@]}" --no-run --message-format=json > "$out/test-build.jsonl"
+    executable=$(jq -er -s --arg artifact "$artifact" '[.[]|select(.reason=="compiler-artifact" and .target.name==$artifact and .profile.test and .executable!=null)|.executable] | if length==1 then .[0] else error("Missing fixture test executable") end' "$out/test-build.jsonl")
+    cp "$out/${executable#/output/}" "$out/target/debug/scheduled-test-$lane"
 fi
 python3 -B scripts/fixture-profile.py "$run" "$out/target/debug"
-"${compose[@]}" --profile optional --profile probe config --quiet
+"${compose[@]}" --profile optional --profile probe --profile enrollment config --quiet
 status=0
 result=$("${compose[@]}" run --rm -T --no-deps api 2>&1) || status=$?
 if [[ "$status" -ne 3 || "$result" != *'{"core":"unready"}'* ]]; then
@@ -63,7 +70,7 @@ fi
 printf '%s\n' '{"core":"unready","case":"before-store-initialization"}'
 
 "${compose[@]}" up -d --wait --wait-timeout 90 database temporal
-if [[ "$lane" == tenant ]]; then
+if [[ "$lane" != foundation ]]; then
     sql=("${compose[@]}" exec -T database psql --no-psqlrc --set ON_ERROR_STOP=1 --username scheduled_fixture --dbname scheduled)
     "${sql[@]}" < db/roles.sql
     for migration in db/migrations/*.sql; do
@@ -71,7 +78,11 @@ if [[ "$lane" == tenant ]]; then
     done
     "${sql[@]}" < tests/authority/tenant-seed.sql
     "${sql[@]}" < tests/authority/actor-seed.sql
-    "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
+    if [[ "$lane" == tenant ]]; then
+        "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
+    else
+        "${compose[@]}" run --rm -T --no-deps enrollment_probe
+    fi
     exit 0
 fi
 for attempt in {1..30}; do

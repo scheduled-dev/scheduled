@@ -184,6 +184,8 @@ def should_require(row: dict, owner: str, values: dict) -> bool:
         ),
         "registered OAuth where required": False,
         "store provisioning": False,
+        "local enrollment": False,
+        "synthetic topology": False,
         "isolated test profile": owner == "test",
     }[needs]
 

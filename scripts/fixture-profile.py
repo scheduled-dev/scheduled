@@ -27,9 +27,12 @@ def main():
             raise SystemExit("Unsupported fixture path")
 
     application_password = secrets.token_hex(24)
+    enrollment_password = secrets.token_hex(24)
     write(profile / "database_password", secrets.token_hex(24))
     write(profile / "application_password", application_password)
+    write(profile / "enrollment_password", enrollment_password)
     write(profile / "application_url", f"postgresql://scheduled_application:{application_password}@database/scheduled?sslmode=disable")
+    write(profile / "enrollment_url", f"postgresql://scheduled_enrollment:{enrollment_password}@database/scheduled?sslmode=disable")
     settings = {
         "SCHEDULED_ENVIRONMENT": "test",
         "SCHEDULED_EXTERNAL_EGRESS_ENABLED": "false",
@@ -42,6 +45,8 @@ def main():
         "SCHEDULED_FIXTURE_DATABASE_PASSWORD_FILE": f'"{profile / "database_password"}"',
         "SCHEDULED_FIXTURE_APPLICATION_PASSWORD_FILE": f'"{profile / "application_password"}"',
         "SCHEDULED_FIXTURE_APPLICATION_URL_FILE": f'"{profile / "application_url"}"',
+        "SCHEDULED_FIXTURE_ENROLLMENT_PASSWORD_FILE": f'"{profile / "enrollment_password"}"',
+        "SCHEDULED_FIXTURE_ENROLLMENT_URL_FILE": f'"{profile / "enrollment_url"}"',
     }
     write(profile / "env", "\n".join(f"{key}={value}" for key, value in settings.items()))
 

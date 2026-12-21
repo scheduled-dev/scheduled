@@ -36,7 +36,9 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [option] if option == "--help" => {
-            println!("Usage: scheduled-api --version | --help | --check-fixture-readiness");
+            println!(
+                "Usage: scheduled-api --version | --serve | --enrollment | operator <invite|pair>"
+            );
             ExitCode::SUCCESS
         }
         [option] if option == "--check-fixture-readiness" => match check_fixture().await {
@@ -49,9 +51,31 @@ async fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        [option] if option == "--serve" => runtime_exit(runtime::serve_gateway().await),
+        [option] if option == "--enrollment" => runtime_exit(runtime::serve_enrollment().await),
+        [option, rest @ ..] if option == "operator" => match runtime::operator(rest).await {
+            Ok(status) => status,
+            Err(_) => {
+                eprintln!("The operator command could not complete.");
+                ExitCode::from(3)
+            }
+        },
         _ => {
             eprintln!("Use scheduled-api --help for available commands.");
             ExitCode::from(2)
         }
     }
+}
+mod enrollment;
+mod gateway;
+#[cfg(test)]
+mod qualification;
+mod runtime;
+
+fn runtime_exit(outcome: Result<(), Box<dyn std::error::Error>>) -> ExitCode {
+    if outcome.is_err() {
+        eprintln!("Required service configuration or dependencies are unavailable.");
+        return ExitCode::from(3);
+    }
+    ExitCode::SUCCESS
 }

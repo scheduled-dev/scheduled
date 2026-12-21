@@ -1,0 +1,209 @@
+use crate::{enrollment, gateway};
+use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
+use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+use uuid::Uuid;
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+async fn fixture_pool(key: &str) -> sqlx::PgPool {
+    let path = std::env::var_os(key).expect("fixture configuration");
+    let database = std::fs::read_to_string(path).expect("fixture database profile");
+    scheduled_postgres::connect(database.trim(), NonZeroU32::new(2).unwrap(), DEADLINE)
+        .await
+        .expect("fixture PostgreSQL connection")
+}
+
+fn issuer() -> (String, Issuer<'static, KeyPair>) {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let key = KeyPair::generate().unwrap();
+    let certificate = params.self_signed(&key).unwrap().pem();
+    let issuer = Issuer::from_ca_cert_pem(&certificate, key).unwrap();
+    (certificate, issuer)
+}
+
+fn client(root: &str, pair: Option<(&str, &KeyPair)>) -> TlsConnector {
+    let mut roots = RootCertStore::empty();
+    for certificate in gateway::certificates(root.as_bytes()).unwrap() {
+        roots.add(certificate).unwrap();
+    }
+    let builder = ClientConfig::builder_with_provider(gateway::crypto_provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots);
+    let configuration = match pair {
+        Some((cert, key)) => builder
+            .with_client_auth_cert(
+                gateway::certificates(cert.as_bytes()).unwrap(),
+                gateway::key(key.serialize_pem().as_bytes()).unwrap(),
+            )
+            .unwrap(),
+        None => builder.with_no_client_auth(),
+    };
+    TlsConnector::from(std::sync::Arc::new(configuration))
+}
+
+async fn request(
+    connector: TlsConnector,
+    address: SocketAddr,
+    headers: &str,
+) -> std::io::Result<String> {
+    let server_name = ServerName::try_from("localhost").unwrap();
+    let mut stream = connector
+        .connect(server_name, TcpStream::connect(address).await?)
+        .await?;
+    let body = r#"{"protocol":1,"clientBuild":"fixture"}"#;
+    let request = format!(
+        "POST /api/v1/session HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nIdempotency-Key: local-fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n{}",
+        body.len(),
+        headers,
+        body,
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut output = String::new();
+    stream.read_to_string(&mut output).await?;
+    Ok(output)
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated enrollment fixture"]
+async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
+    assert_eq!(
+        std::env::var("SCHEDULED_ENVIRONMENT").as_deref(),
+        Ok("test")
+    );
+    assert_eq!(
+        std::env::var("SCHEDULED_EXTERNAL_EGRESS_ENABLED").as_deref(),
+        Ok("false")
+    );
+    let installation = Uuid::from_u128(1);
+    let principal = Uuid::from_u128(0x11);
+    let app_pool = fixture_pool("SCHEDULED_DATABASE_URL_FILE").await;
+    let enrollment_pool = fixture_pool("SCHEDULED_ENROLLMENT_DATABASE_URL_FILE").await;
+    let (client_ca, client_issuer) = issuer();
+    let (server_ca, server_issuer) = issuer();
+    let server_key = KeyPair::generate().unwrap();
+    let mut server = CertificateParams::new(vec!["localhost".into()]).unwrap();
+    server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let server_certificate = server.signed_by(&server_key, &server_issuer).unwrap().pem();
+
+    let socket_dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(socket_dir.path(), PermissionsExt::from_mode(0o700)).unwrap();
+    let operator_uid = socket_dir.path().metadata().unwrap().uid();
+    let path = socket_dir.path().join("pair.sock");
+    let admin = enrollment::bind(&path, operator_uid).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let tls = gateway::mutual_tls(
+        client_ca.as_bytes(),
+        server_certificate.as_bytes(),
+        server_key.serialize_pem().as_bytes(),
+    )
+    .unwrap();
+    let web = tokio::spawn(gateway::serve(
+        listener,
+        gateway::Gateway {
+            pool: app_pool,
+            installation,
+            session_seconds: 900,
+            request_timeout: DEADLINE,
+            max_connections: 8,
+            body_limit: 2048,
+        },
+        tls,
+    ));
+    let operator = tokio::spawn(enrollment::serve(
+        admin,
+        enrollment::Enrollment {
+            pool: enrollment_pool,
+            installation,
+            operator_uid,
+            ticket_seconds: 60,
+            timeout: DEADLINE,
+            issuer: client_issuer,
+        },
+    ));
+
+    let denied_transport = timeout(DEADLINE, request(client(&server_ca, None), address, ""))
+        .await
+        .unwrap();
+    assert!(denied_transport.is_err() || denied_transport.as_ref().is_ok_and(String::is_empty));
+    let invite = enrollment::submit(&path, enrollment::Request::Invite { principal })
+        .await
+        .unwrap();
+    let enrollment::Reply::Invited { ticket } = invite else {
+        panic!("no pairing ticket");
+    };
+    let client_key = KeyPair::generate().unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&client_key)
+        .unwrap()
+        .pem()
+        .unwrap();
+    let invalid = enrollment::submit(
+        &path,
+        enrollment::Request::Pair {
+            ticket,
+            csr: "not a CSR".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(invalid, enrollment::Reply::Denied));
+    let response = enrollment::submit(
+        &path,
+        enrollment::Request::Pair {
+            ticket,
+            csr: csr.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    let enrollment::Reply::Paired {
+        certificate,
+        device,
+    } = response
+    else {
+        panic!("operator could not pair device");
+    };
+    let replay = enrollment::submit(&path, enrollment::Request::Pair { ticket, csr })
+        .await
+        .unwrap();
+    assert!(matches!(replay, enrollment::Reply::Denied));
+
+    let connector = client(&server_ca, Some((&certificate, &client_key)));
+    let response = timeout(DEADLINE, request(connector.clone(), address, ""))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"));
+    let message = response.split_once("\r\n\r\n").unwrap().1;
+    let body: serde_json::Value = serde_json::from_str(message).unwrap();
+    assert_eq!(body["device"], device.to_string());
+    assert_eq!(body["principal"], principal.to_string());
+    assert_eq!(body["workspaces"].as_array().unwrap().len(), 1);
+
+    let unsigned = timeout(
+        DEADLINE,
+        request(
+            connector,
+            address,
+            "X-Scheduled-Principal: signed-claim\r\n",
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(unsigned.starts_with("HTTP/1.1 401"));
+    assert!(!unsigned.contains("signed-claim"));
+    web.abort();
+    operator.abort();
+}

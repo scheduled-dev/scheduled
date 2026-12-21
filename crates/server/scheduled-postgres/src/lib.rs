@@ -1,6 +1,7 @@
 //! PostgreSQL storage for the Scheduled server.
 
 pub mod tenant;
+pub mod trust;
 
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;

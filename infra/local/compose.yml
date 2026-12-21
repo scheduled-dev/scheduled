@@ -5,7 +5,7 @@ services:
       POSTGRES_USER: scheduled_fixture
       POSTGRES_DB: scheduled
       POSTGRES_PASSWORD_FILE: /run/secrets/database_password
-    secrets: [database_password, application_password]
+    secrets: [database_password, application_password, enrollment_password]
     volumes:
       - ./initialize.sh:/docker-entrypoint-initdb.d/20-scheduled.sh:ro
     tmpfs:
@@ -48,6 +48,22 @@ services:
     volumes:
       - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
     network_mode: none
+    read_only: true
+
+  enrollment_probe:
+    profiles: [enrollment]
+    image: docker.io/library/rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa
+    environment:
+      SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
+      SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
+      SCHEDULED_DATABASE_URL_FILE: /run/secrets/application_url
+      SCHEDULED_ENROLLMENT_DATABASE_URL_FILE: /run/secrets/enrollment_url
+    volumes:
+      - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
+    command: [/fixture/scheduled-test-enrollment, --ignored]
+    secrets: [application_url, enrollment_url]
+    networks: [fixture]
+    tmpfs: [/tmp]
     read_only: true
 
   workflows:
@@ -108,3 +124,7 @@ secrets:
     file: ${SCHEDULED_FIXTURE_APPLICATION_PASSWORD_FILE:?Set the isolated application credential file}
   application_url:
     file: ${SCHEDULED_FIXTURE_APPLICATION_URL_FILE:?Set the isolated application connection file}
+  enrollment_password:
+    file: ${SCHEDULED_FIXTURE_ENROLLMENT_PASSWORD_FILE:?Set the isolated enrollment credential file}
+  enrollment_url:
+    file: ${SCHEDULED_FIXTURE_ENROLLMENT_URL_FILE:?Set the isolated enrollment connection file}
