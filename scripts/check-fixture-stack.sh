@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+lane=${1:-foundation}
+case "$lane" in
+    foundation | tenant) ;;
+    *) printf '%s\n' 'Select foundation or tenant.' >&2; exit 2 ;;
+esac
+
 out="${EXTBUILD_OUTPUT_DIR:-$PWD/target/local-stack}"
 context="${SCHEDULED_FIXTURE_DOCKER_CONTEXT:-$(docker context show)}"
 endpoint=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}')
@@ -36,6 +42,16 @@ docker --context "$context" run --rm \
     --mount "type=bind,src=$out,dst=/output" \
     --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
     --workdir /review "$image" cargo build --locked -p scheduled-api -p scheduled-connectors
+if [[ "$lane" == tenant ]]; then
+    docker --context "$context" run --rm \
+        --mount "type=bind,src=$PWD,dst=/review,readonly" \
+        --mount "type=bind,src=$out,dst=/output" \
+        --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
+        --workdir /review "$image" \
+        cargo test --locked -p scheduled-postgres --test tenant --no-run --message-format=json > "$out/tenant-build.jsonl"
+    executable=$(jq -er -s '[.[]|select(.reason=="compiler-artifact" and .target.name=="tenant" and .executable!=null)|.executable] | if length==1 then .[0] else error("Missing tenant test executable") end' "$out/tenant-build.jsonl")
+    cp "$out/${executable#/output/}" "$out/target/debug/scheduled-test-tenant"
+fi
 python3 -B scripts/fixture-profile.py "$run" "$out/target/debug"
 "${compose[@]}" --profile optional --profile probe config --quiet
 status=0
@@ -47,6 +63,14 @@ fi
 printf '%s\n' '{"core":"unready","case":"before-store-initialization"}'
 
 "${compose[@]}" up -d --wait --wait-timeout 90 database temporal
+if [[ "$lane" == tenant ]]; then
+    sql=("${compose[@]}" exec -T database psql --no-psqlrc --set ON_ERROR_STOP=1 --username scheduled_fixture --dbname scheduled)
+    "${sql[@]}" < db/roles.sql
+    { printf '%s\n' 'SET SESSION AUTHORIZATION scheduled_migrator;'; cat db/migrations/0001_tenant_storage.sql; } | "${sql[@]}"
+    "${sql[@]}" < tests/authority/tenant-seed.sql
+    "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
+    exit 0
+fi
 for attempt in {1..30}; do
     if "${compose[@]}" exec -T temporal temporal operator cluster health --address 127.0.0.1:7233; then
         break

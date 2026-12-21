@@ -1,0 +1,122 @@
+use scheduled_postgres::tenant::{Purpose, Tenant};
+use sqlx::{PgConnection, PgPool};
+use std::num::NonZeroU32;
+use std::time::Duration;
+use uuid::Uuid;
+
+fn scope(installation: u128, workspace: u128) -> Tenant {
+    Tenant {
+        installation: Uuid::from_u128(installation),
+        workspace: Uuid::from_u128(workspace),
+    }
+}
+
+async fn pool() -> PgPool {
+    assert_eq!(
+        std::env::var("SCHEDULED_ENVIRONMENT").as_deref(),
+        Ok("test")
+    );
+    assert_eq!(
+        std::env::var("SCHEDULED_EXTERNAL_EGRESS_ENABLED").as_deref(),
+        Ok("false")
+    );
+    let path = std::env::var_os("SCHEDULED_DATABASE_URL_FILE").unwrap();
+    let database_url = std::fs::read_to_string(path).unwrap();
+    scheduled_postgres::connect(database_url.trim(), NonZeroU32::MIN, Duration::from_secs(3))
+        .await
+        .expect("fixture database available")
+}
+
+async fn visible(connection: &mut PgConnection) -> Vec<String> {
+    sqlx::query_scalar("SELECT title FROM scheduled_tenants.work_item ORDER BY title")
+        .fetch_all(connection)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn pooled_transactions_do_not_retain_tenant_scope() {
+    let pool = pool().await;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    {
+        let mut tx = scheduled_postgres::tenant::begin(&pool, scope(1, 1), Purpose::ManualRead)
+            .await
+            .unwrap();
+        assert_eq!(visible(&mut tx).await, ["A visible"]);
+        assert!(sqlx::query("SELECT 1 / 0").execute(&mut *tx).await.is_err());
+    }
+    let mut unscoped = pool.acquire().await.unwrap();
+    let reused: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *unscoped)
+        .await
+        .unwrap();
+    assert_eq!(pid, reused);
+    assert!(visible(&mut unscoped).await.is_empty());
+    drop(unscoped);
+
+    let mut tx = scheduled_postgres::tenant::begin(&pool, scope(1, 2), Purpose::ManualRead)
+        .await
+        .unwrap();
+    assert_eq!(visible(&mut tx).await, ["B private", "B visible"]);
+    tx.commit().await.unwrap();
+    let mut tx = scheduled_postgres::tenant::begin(&pool, scope(2, 1), Purpose::ManualRead)
+        .await
+        .unwrap();
+    assert_eq!(visible(&mut tx).await, ["C visible"]);
+    tx.rollback().await.unwrap();
+    assert!(visible(&mut pool.acquire().await.unwrap()).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn ownership_and_composite_constraints_remain_fenced() {
+    let pool = pool().await;
+    let privilege = sqlx::query("SET ROLE scheduled_schema_owner")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        privilege.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
+    );
+
+    let target = scope(1, 1);
+    let mut tx = scheduled_postgres::tenant::begin(&pool, target, Purpose::ManualRead)
+        .await
+        .unwrap();
+    let denied =
+        sqlx::query("INSERT INTO scheduled_tenants.work_item VALUES ($1, $2, $3, 'fixture', 1)")
+            .bind(target.installation)
+            .bind(target.workspace)
+            .bind(Uuid::from_u128(3))
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+    assert_eq!(
+        denied.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
+    );
+    tx.rollback().await.unwrap();
+
+    let mut tx = scheduled_postgres::tenant::begin(&pool, target, Purpose::ManualWrite)
+        .await
+        .unwrap();
+    let foreign_key =
+        sqlx::query("INSERT INTO scheduled_tenants.work_note VALUES ($1, $2, $3, $4, 'synthetic')")
+            .bind(target.installation)
+            .bind(target.workspace)
+            .bind(Uuid::from_u128(1))
+            .bind(Uuid::from_u128(2))
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+    assert_eq!(
+        foreign_key.as_database_error().unwrap().code().as_deref(),
+        Some("23503")
+    );
+    tx.rollback().await.unwrap();
+}

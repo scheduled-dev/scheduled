@@ -43,8 +43,8 @@ test:
     uv run --locked --package scheduled-config --no-python-downloads python -B -m unittest discover -s tests/config
     python3 -B config/generate-examples.py --check
 
-test-integration:
-    bash scripts/check-fixture-stack.sh
+test-integration lane='foundation':
+    bash scripts/check-fixture-stack.sh {{quote(lane)}}
 
 test-e2e:
     @sh tools/require-lane.sh 'End-to-end suite'

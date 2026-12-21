@@ -1,5 +1,7 @@
 //! PostgreSQL storage for the Scheduled server.
 
+pub mod tenant;
+
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::num::NonZeroU32;
