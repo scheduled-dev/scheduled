@@ -1,10 +1,14 @@
-use axum::extract::{DefaultBodyLimit, Extension, State, rejection::JsonRejection};
+use axum::extract::{DefaultBodyLimit, Extension, Path, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::post};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier};
+use scheduled_postgres::tenant::{Actor, Tenant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -66,6 +70,102 @@ struct SessionResponse {
     workspaces: Vec<Workspace>,
 }
 
+#[derive(Serialize)]
+struct NoteResponse {
+    id: Uuid,
+    owner: Uuid,
+    version: i64,
+    body: String,
+}
+
+fn unsigned_identity(headers: &HeaderMap) -> bool {
+    [
+        "x-scheduled-principal",
+        "x-scheduled-device",
+        "x-forwarded-client-cert",
+        "x-principal-id",
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name))
+}
+
+fn concealed_note() -> Response {
+    problem(
+        StatusCode::NOT_FOUND,
+        "concealed",
+        "check_access",
+        "Note unavailable.",
+    )
+}
+
+async fn note(
+    State(gateway): State<Gateway>,
+    Extension(peer): Extension<VerifiedPeer>,
+    Path((workspace, note)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if unsigned_identity(&headers)
+        || peer
+            .ticket
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(|session| session.expiry <= OffsetDateTime::now_utc().unix_timestamp())
+    {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "sign_in",
+            "Device authentication required.",
+        );
+    }
+    let (Ok(workspace), Ok(note)) = (Uuid::parse_str(&workspace), Uuid::parse_str(&note)) else {
+        return concealed_note();
+    };
+    let result = timeout(gateway.request_timeout, async {
+        let rows = scheduled_postgres::trust::resolve_peer(
+            &gateway.pool,
+            gateway.installation,
+            &peer.fingerprint,
+        )
+        .await?;
+        let Some(active) = rows.into_iter().find(|row| row.workspace == workspace) else {
+            return Ok(None);
+        };
+        let actor = Actor {
+            tenant: Tenant {
+                installation: gateway.installation,
+                workspace,
+            },
+            principal: active.principal,
+            device: active.device,
+            membership_epoch: active.membership_epoch,
+            device_epoch: active.device_epoch,
+        };
+        scheduled_postgres::notes::read(&gateway.pool, actor, note).await
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(note))) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(NoteResponse {
+                id: note.id,
+                owner: note.owner,
+                version: note.version,
+                body: note.body,
+            }),
+        )
+            .into_response(),
+        Ok(Ok(None)) => concealed_note(),
+        _ => problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "wait",
+            "Try again shortly.",
+        ),
+    }
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -102,15 +202,7 @@ async fn recover(
     headers: HeaderMap,
     request: Result<Json<RecoverSession>, JsonRejection>,
 ) -> Response {
-    if [
-        "x-scheduled-principal",
-        "x-scheduled-device",
-        "x-forwarded-client-cert",
-        "x-principal-id",
-    ]
-    .iter()
-    .any(|name| headers.contains_key(*name))
-    {
+    if unsigned_identity(&headers) {
         return problem(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -282,6 +374,7 @@ pub(crate) async fn serve(
     let connection_timeout = Duration::from_secs(gateway.session_seconds as u64);
     let routes = Router::new()
         .route("/api/v1/session", post(recover))
+        .route("/api/v1/workspaces/{workspace}/notes/{id}", get(note))
         .layer(DefaultBodyLimit::max(gateway.body_limit))
         .with_state(gateway);
     loop {

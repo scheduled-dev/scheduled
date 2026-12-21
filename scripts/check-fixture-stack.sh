@@ -3,8 +3,8 @@ set -euo pipefail
 
 lane=${1:-foundation}
 case "$lane" in
-    foundation | tenant | enrollment) ;;
-    *) printf '%s\n' 'Select foundation, tenant or enrollment.' >&2; exit 2 ;;
+    foundation | tenant | enrollment | authority) ;;
+    *) printf '%s\n' 'Select foundation, tenant, enrollment or authority.' >&2; exit 2 ;;
 esac
 
 out="${EXTBUILD_OUTPUT_DIR:-$PWD/target/local-stack}"
@@ -43,21 +43,23 @@ docker --context "$context" run --rm \
     --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
     --workdir /review "$image" cargo build --locked -p scheduled-api -p scheduled-connectors
 if [[ "$lane" != foundation ]]; then
-    if [[ "$lane" == tenant ]]; then
-        tests=(-p scheduled-postgres --test tenant)
-        artifact=tenant
-    else
-        tests=(-p scheduled-api --bin scheduled-api)
-        artifact=scheduled-api
-    fi
+    case "$lane" in
+        tenant) tests=(-p scheduled-postgres --test tenant); artifacts=(tenant) ;;
+        enrollment) tests=(-p scheduled-api --bin scheduled-api); artifacts=(scheduled-api) ;;
+        authority) tests=(-p scheduled-postgres -p scheduled-api); artifacts=(tenant scheduled-api) ;;
+    esac
     docker --context "$context" run --rm \
         --mount "type=bind,src=$PWD,dst=/review,readonly" \
         --mount "type=bind,src=$out,dst=/output" \
         --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
         --workdir /review "$image" \
         cargo test --locked "${tests[@]}" --no-run --message-format=json > "$out/test-build.jsonl"
-    executable=$(jq -er -s --arg artifact "$artifact" '[.[]|select(.reason=="compiler-artifact" and .target.name==$artifact and .profile.test and .executable!=null)|.executable] | if length==1 then .[0] else error("Missing fixture test executable") end' "$out/test-build.jsonl")
-    cp "$out/${executable#/output/}" "$out/target/debug/scheduled-test-$lane"
+    for artifact in "${artifacts[@]}"; do
+        executable=$(jq -er -s --arg artifact "$artifact" '[.[]|select(.reason=="compiler-artifact" and .target.name==$artifact and .profile.test and .executable!=null)|.executable] | if length==1 then .[0] else error("Missing fixture test executable") end' "$out/test-build.jsonl")
+        name=$artifact
+        if [[ "$artifact" == scheduled-api ]]; then name=enrollment; fi
+        cp "$out/${executable#/output/}" "$out/target/debug/scheduled-test-$name"
+    done
 fi
 python3 -B scripts/fixture-profile.py "$run" "$out/target/debug"
 "${compose[@]}" --profile optional --profile probe --profile enrollment config --quiet
@@ -78,9 +80,11 @@ if [[ "$lane" != foundation ]]; then
     done
     "${sql[@]}" < tests/authority/tenant-seed.sql
     "${sql[@]}" < tests/authority/actor-seed.sql
-    if [[ "$lane" == tenant ]]; then
+    "${sql[@]}" < tests/authority/share-seed.sql
+    if [[ "$lane" != enrollment ]]; then
         "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
-    else
+    fi
+    if [[ "$lane" != tenant ]]; then
         "${compose[@]}" run --rm -T --no-deps enrollment_probe
     fi
     exit 0

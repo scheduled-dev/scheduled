@@ -149,7 +149,7 @@ async fn same_display_name_never_grants_another_principals_records() {
             .unwrap()
             .unwrap();
         let records: Vec<String> =
-            sqlx::query_scalar("SELECT title FROM scheduled_tenants.personal_record")
+            sqlx::query_scalar("SELECT body FROM scheduled_tenants.personal_record")
                 .fetch_all(&mut *tx)
                 .await
                 .unwrap();
@@ -178,4 +178,60 @@ async fn same_display_name_never_grants_another_principals_records() {
                 .is_none()
         );
     }
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn shares_disclose_only_the_current_named_excerpt() {
+    let pool = pool().await;
+    let guest = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x33),
+        device: Uuid::from_u128(0x33),
+        membership_epoch: 1,
+        device_epoch: 1,
+    };
+    let administrator = Actor {
+        principal: Uuid::from_u128(0x44),
+        device: Uuid::from_u128(0x44),
+        ..guest
+    };
+    let share = Uuid::from_u128(0x55);
+    let source = Uuid::from_u128(1);
+    let note = scheduled_postgres::notes::read(&pool, guest, share)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.id, share);
+    assert_eq!(note.body, "Shared excerpt");
+    assert!(
+        scheduled_postgres::notes::read(&pool, guest, source)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        scheduled_postgres::notes::read(&pool, guest, Uuid::from_u128(0x66))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for id in [share, source] {
+        assert!(
+            scheduled_postgres::notes::read(&pool, administrator, id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut tx = administrator
+        .begin(&pool, Purpose::ManualRead)
+        .await
+        .unwrap()
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM scheduled_tenants.personal_record")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
 }

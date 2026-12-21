@@ -1,4 +1,7 @@
 use crate::{enrollment, gateway};
+use http_body_util::{BodyExt, Full};
+use hyper::{Request, StatusCode, body::Bytes};
+use hyper_util::rt::TokioIo;
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
 use std::net::SocketAddr;
@@ -204,6 +207,75 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
     .unwrap();
     assert!(unsigned.starts_with("HTTP/1.1 401"));
     assert!(!unsigned.contains("signed-claim"));
+    guest_note(address, &server_ca, &path).await;
     web.abort();
     operator.abort();
+}
+
+async fn guest_note(address: SocketAddr, server_ca: &str, path: &std::path::Path) {
+    let principal = Uuid::from_u128(0x33);
+    let invite = enrollment::submit(path, enrollment::Request::Invite { principal })
+        .await
+        .unwrap();
+    let enrollment::Reply::Invited { ticket } = invite else {
+        panic!("no guest ticket");
+    };
+    let key = KeyPair::generate().unwrap();
+    let csr = CertificateParams::default()
+        .serialize_request(&key)
+        .unwrap()
+        .pem()
+        .unwrap();
+    let paired = enrollment::submit(path, enrollment::Request::Pair { ticket, csr })
+        .await
+        .unwrap();
+    let enrollment::Reply::Paired { certificate, .. } = paired else {
+        panic!("guest enrollment failed");
+    };
+    let stream = client(server_ca, Some((&certificate, &key)))
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(address).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    let driver = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let session = Request::post("/api/v1/session")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("idempotency-key", "guest-fixture")
+        .body(Full::new(Bytes::from_static(
+            br#"{"protocol":1,"clientBuild":"guest"}"#,
+        )))
+        .unwrap();
+    let recovered = sender.send_request(session).await.unwrap();
+    assert_eq!(recovered.status(), StatusCode::OK);
+    recovered.into_body().collect().await.unwrap();
+    let workspace = Uuid::from_u128(1);
+    for (identifier, expected) in [
+        (0x55, StatusCode::OK),
+        (1, StatusCode::NOT_FOUND),
+        (0x66, StatusCode::NOT_FOUND),
+    ] {
+        let note = Uuid::from_u128(identifier);
+        let request = Request::get(format!("/api/v1/workspaces/{workspace}/notes/{note}"))
+            .header("host", "localhost")
+            .body(Full::<Bytes>::default())
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        let output = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        if expected == StatusCode::OK {
+            assert_eq!(body["body"], "Shared excerpt");
+        } else {
+            assert_eq!(body["code"], "concealed");
+        }
+    }
+    driver.abort();
 }

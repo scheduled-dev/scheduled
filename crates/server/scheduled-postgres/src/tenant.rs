@@ -38,16 +38,24 @@ impl Actor {
         .bind(self.device_epoch)
         .execute(&mut *tx)
         .await?;
-        let active: bool = sqlx::query_scalar("SELECT scheduled_tenants.active_actor($1, $2, $3)")
-            .bind(self.tenant.installation)
-            .bind(self.tenant.workspace)
-            .bind(self.principal)
-            .fetch_one(&mut *tx)
-            .await?;
-        if !active {
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT role FROM scheduled_tenants.membership
+             WHERE installation_id = $1 AND workspace_id = $2 AND principal_id = $3
+               AND scheduled_tenants.active_actor($1, $2, $3)",
+        )
+        .bind(self.tenant.installation)
+        .bind(self.tenant.workspace)
+        .bind(self.principal)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(role) = role else {
             tx.rollback().await?;
             return Ok(None);
-        }
+        };
+        sqlx::query("SELECT set_config('scheduled.role', $1, true)")
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
         Ok(Some(tx))
     }
 }
