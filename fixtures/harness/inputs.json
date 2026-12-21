@@ -1,0 +1,10 @@
+{
+  "time": "2026-12-20T16:00:00Z",
+  "seed": 731,
+  "cases": [
+    {"id": "harness/frozen-clock", "seconds": 30},
+    {"id": "harness/isolated-store", "name": "fixture-workspace"},
+    {"id": "harness/blocked-destination", "destination": "outside.invalid"},
+    {"id": "harness/synthetic-destination", "destination": "local-sink.invalid"}
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "harness/frozen-clock": {"before": "2026-12-20T16:00:00Z", "after": "2026-12-20T16:00:30Z", "firstId": 732, "secondId": 733},
+  "harness/isolated-store": {"before": 0, "afterRollback": 0, "afterCommit": 1},
+  "harness/blocked-destination": {"accepted": false, "captured": []},
+  "harness/synthetic-destination": {"accepted": true, "captured": ["local-sink.invalid"]}
+}

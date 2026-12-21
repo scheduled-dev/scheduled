@@ -48,6 +48,9 @@ test-integration:
 test-e2e:
     @sh tools/require-lane.sh 'End-to-end suite'
 
+test-harness:
+    uv run --locked --no-python-downloads python -B tests/harness/qualify.py
+
 test-macos: doctor-macos
     @sh tools/require-lane.sh 'Mac test cohort'
 
