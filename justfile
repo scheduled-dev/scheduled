@@ -21,7 +21,8 @@ config-check owner profile:
     uv run --locked --package scheduled-config --no-python-downloads python -B scripts/config-check.py {{quote(owner)}} --profile {{quote(profile)}}
 
 generate:
-    @sh tools/require-lane.sh 'Contract generation'
+    uv run --locked --no-python-downloads python -B contracts/tooling/generate-gateway.py
+    uv run --locked --no-python-downloads python -B config/generate-examples.py
 
 migrate:
     @sh tools/require-lane.sh 'Database migrations'
@@ -66,11 +67,12 @@ eval:
 benchmark:
     bash tools/check-rust-build.sh
 
-verify: verify-foundation
-    @sh tools/require-lane.sh 'Complete verification suite'
+verify lane='core':
+    uv run --locked --no-python-downloads python -B tools/verify.py run {{quote(lane)}}
 
 verify-foundation: format lint test
     uv run --locked --no-python-downloads python -B tools/check-layout.py
+    python3 -B -m unittest discover -s tests/verification
 
 build:
     @sh tools/require-lane.sh 'Release artifact set'
@@ -81,5 +83,8 @@ build-rust:
 build-macos:
     sh tools/build-macos.sh
 
-release-check:
+check-receipts core='' native='' linux='':
+    uv run --locked --no-python-downloads python -B tools/verify.py check {{quote(core)}} {{quote(native)}} {{quote(linux)}}
+
+release-check core='' native='' linux='': (check-receipts core native linux)
     @sh tools/require-lane.sh 'Release qualification'

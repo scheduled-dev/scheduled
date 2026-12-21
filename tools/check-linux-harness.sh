@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+if [[ $(uname -s) == Linux ]]; then
+    just test-harness
+    exit 0
+fi
+
 : "${EXTBUILD_OUTPUT_DIR:?Use an extbuild scratch allocation.}"
 admission=$(extbuild storage check --consumer orbstack --format json)
 registered=$(jq -er 'select(.status == "ok" and .data.exists) | .data.path' <<<"$admission")

@@ -1,0 +1,30 @@
+name: Development verification
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: [self-hosted, linux, scheduled]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: just verify core
+  native:
+    runs-on: [self-hosted, macOS, scheduled]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: just verify native
+  linux-fixture:
+    runs-on: [self-hosted, linux, scheduled]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: just verify linux-fixture
