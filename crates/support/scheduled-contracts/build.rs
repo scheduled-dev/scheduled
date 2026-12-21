@@ -1,7 +1,6 @@
-use std::path::Path;
-
+#[cfg(feature = "protobuf")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Path::new("../../../contracts/protobuf");
+    let root = std::path::Path::new("../../../contracts/protobuf");
     println!("cargo:rerun-if-changed={}", root.display());
     println!("cargo:rerun-if-env-changed=PROTOC");
     let inputs = ["common", "connector", "domain", "intelligence", "workflow"]
@@ -9,3 +8,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prost_build::compile_protos(&inputs, &[root])?;
     Ok(())
 }
+
+#[cfg(not(feature = "protobuf"))]
+fn main() {}

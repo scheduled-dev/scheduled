@@ -17,6 +17,36 @@ use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
+#[tokio::test]
+async fn problem_responses_keep_backend_diagnostics_private() {
+    use scheduled_contracts::failure::Failure;
+    let response = gateway::storage_problem(sqlx::Error::Protocol(
+        "fixture-provider-stack\nfixture-raw-payload".into(),
+    ));
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+    let raw = response.into_body().collect().await.unwrap().to_bytes();
+    let text = std::str::from_utf8(&raw).unwrap();
+    assert!(!text.contains("fixture-provider-stack"));
+    assert!(!text.contains("fixture-raw-payload"));
+    let outcome: scheduled_contracts::gateway::Problem = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(
+        outcome.remedy,
+        scheduled_contracts::gateway::ProblemRemedy::Wait
+    );
+    let notice = gateway::problem(Failure::StaleResource);
+    assert_eq!(notice.status(), StatusCode::PRECONDITION_FAILED);
+    let body = notice.into_body().collect().await.unwrap().to_bytes();
+    let stale: scheduled_contracts::gateway::Problem = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        stale.remedy,
+        scheduled_contracts::gateway::ProblemRemedy::Refresh
+    );
+}
+
 async fn fixture_pool(key: &str) -> sqlx::PgPool {
     let path = std::env::var_os(key).expect("fixture configuration");
     let database = std::fs::read_to_string(path).expect("fixture database profile");

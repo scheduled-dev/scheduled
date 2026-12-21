@@ -1,5 +1,7 @@
+#[cfg(feature = "protobuf")]
 use prost::Message;
 use scheduled_contracts::gateway::{CommandResult, Problem, ProblemCode, ProblemRemedy};
+#[cfg(feature = "protobuf")]
 use scheduled_contracts::v1::Applied;
 
 const RESULT: &str = include_str!("../../../../fixtures/contracts/command-result.json");
@@ -27,6 +29,7 @@ fn gateway_goldens() {
 }
 
 #[test]
+#[cfg(feature = "protobuf")]
 fn protobuf_golden() {
     let bytes = b"\x0a\x03op9\x12\x06\x0a\x02r9\x10\x05\x1a\x02c9";
     let message = Applied::decode(bytes.as_slice()).unwrap();

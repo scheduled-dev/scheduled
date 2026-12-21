@@ -1468,6 +1468,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-pemfile",
+ "scheduled-contracts",
  "scheduled-postgres",
  "serde",
  "serde_json",

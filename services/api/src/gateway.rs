@@ -9,6 +9,7 @@ use axum::{
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier};
+use scheduled_contracts::failure::Failure;
 use scheduled_postgres::{
     feed,
     tenant::{Actor, Tenant},
@@ -97,12 +98,7 @@ pub(crate) fn unsigned_identity(headers: &HeaderMap) -> bool {
 }
 
 fn concealed_note() -> Response {
-    problem(
-        StatusCode::NOT_FOUND,
-        "concealed",
-        "check_access",
-        "Note unavailable.",
-    )
+    problem(Failure::MissingResource)
 }
 
 pub(crate) async fn resolve_actor(
@@ -152,12 +148,7 @@ async fn events(
     headers: HeaderMap,
 ) -> Response {
     if unsigned_identity(&headers) || !live_session(&peer).await {
-        return problem(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "sign_in",
-            "Device authentication required.",
-        );
+        return problem(Failure::Authentication);
     }
     if !headers
         .get(header::ACCEPT)
@@ -168,20 +159,10 @@ async fn events(
                 .any(|entry| entry.trim() == "text/event-stream")
         })
     {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "refresh",
-            "Event stream required.",
-        );
+        return problem(Failure::InvalidRequest);
     }
     let Ok(workspace) = Uuid::parse_str(&workspace) else {
-        return problem(
-            StatusCode::NOT_FOUND,
-            "concealed",
-            "check_access",
-            "Workspace unavailable.",
-        );
+        return problem(Failure::MissingResource);
     };
     let Ok(Ok(Some((actor, role)))) = timeout(
         gateway.request_timeout,
@@ -189,20 +170,10 @@ async fn events(
     )
     .await
     else {
-        return problem(
-            StatusCode::NOT_FOUND,
-            "concealed",
-            "check_access",
-            "Workspace unavailable.",
-        );
+        return problem(Failure::MissingResource);
     };
     if role == "guest" {
-        return problem(
-            StatusCode::NOT_FOUND,
-            "concealed",
-            "check_access",
-            "Workspace unavailable.",
-        );
+        return problem(Failure::MissingResource);
     }
     let cursor = headers
         .get("last-event-id")
@@ -216,20 +187,10 @@ async fn events(
     if (headers.contains_key("last-event-id") && cursor.is_none())
         || matches!(first, Ok(Ok(feed::Read::StaleCursor)))
     {
-        return problem(
-            StatusCode::GONE,
-            "expired",
-            "resnapshot",
-            "Refresh the workspace snapshot.",
-        );
+        return problem(Failure::StaleCursor);
     }
     let Ok(Ok(feed::Read::Page(page))) = first else {
-        return problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "wait",
-            "Try again shortly.",
-        );
+        return problem(Failure::DependencyUnavailable);
     };
     let stream = futures_util::stream::unfold(
         (true, cursor, Some(page)),
@@ -300,12 +261,7 @@ async fn note(
     headers: HeaderMap,
 ) -> Response {
     if unsigned_identity(&headers) || !live_session(&peer).await {
-        return problem(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "sign_in",
-            "Device authentication required.",
-        );
+        return problem(Failure::Authentication);
     }
     let (Ok(workspace), Ok(note)) = (Uuid::parse_str(&workspace), Uuid::parse_str(&note)) else {
         return concealed_note();
@@ -329,12 +285,8 @@ async fn note(
         )
             .into_response(),
         Ok(Ok(None)) => concealed_note(),
-        _ => problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "wait",
-            "Try again shortly.",
-        ),
+        Err(_) => problem(Failure::Deadline),
+        Ok(Err(error)) => storage_problem(error),
     }
 }
 
@@ -346,26 +298,22 @@ fn identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
 }
 
-pub(crate) fn problem(
-    status: StatusCode,
-    code: &'static str,
-    remedy: &'static str,
-    title: &'static str,
-) -> Response {
-    let response = serde_json::json!({
-        "type": format!("urn:scheduled:error:{code}"), "status": status.as_u16(),
-        "traceId": Uuid::new_v4(), "retryable": status == StatusCode::SERVICE_UNAVAILABLE,
-        "code": code, "remedy": remedy, "title": title,
-    });
+pub(crate) fn problem(failure: Failure) -> Response {
+    let body = failure.problem(Uuid::new_v4().to_string());
+    let status = StatusCode::from_u16(body.status as u16).expect("contract status is valid");
     (
         status,
         [
             (header::CONTENT_TYPE, "application/problem+json"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        Json(response),
+        Json(body),
     )
         .into_response()
+}
+
+pub(crate) fn storage_problem(_: sqlx::Error) -> Response {
+    problem(Failure::DependencyUnavailable)
 }
 
 async fn recover(
@@ -375,35 +323,20 @@ async fn recover(
     request: Result<Json<RecoverSession>, JsonRejection>,
 ) -> Response {
     if unsigned_identity(&headers) {
-        return problem(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "sign_in",
-            "Device authentication required.",
-        );
+        return problem(Failure::Authentication);
     }
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok());
     let (Some(key), Ok(Json(request))) = (key, request) else {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "refresh",
-            "Invalid session request.",
-        );
+        return problem(Failure::InvalidRequest);
     };
     if headers.get_all("idempotency-key").iter().count() != 1
         || request.protocol != 1
         || !identifier(&request.client_build)
         || !identifier(key)
     {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "refresh",
-            "Invalid session request.",
-        );
+        return problem(Failure::InvalidRequest);
     }
     let rows = match timeout(
         gateway.request_timeout,
@@ -417,44 +350,23 @@ async fn recover(
     {
         Ok(Ok(rows)) if !rows.is_empty() && rows.len() <= 100 => rows,
         Ok(Ok(_)) => {
-            return problem(
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "sign_in",
-                "Device authentication required.",
-            );
+            return problem(Failure::Authentication);
         }
-        _ => {
-            return problem(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "wait",
-                "Try again shortly.",
-            );
-        }
+        Err(_) => return problem(Failure::Deadline),
+        Ok(Err(error)) => return storage_problem(error),
     };
     let active = &rows[0];
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let expiry = active.expires_epoch.min(now + gateway.session_seconds);
     if expiry <= now {
-        return problem(
-            StatusCode::UNAUTHORIZED,
-            "expired",
-            "sign_in",
-            "Device authentication expired.",
-        );
+        return problem(Failure::AuthenticationExpired);
     }
     let mut ticket = peer.ticket.lock().await;
     if let Some(existing) = &*ticket
         && existing.key == key
         && existing.build != request.client_build
     {
-        return problem(
-            StatusCode::CONFLICT,
-            "conflict",
-            "refresh",
-            "Session request changed.",
-        );
+        return problem(Failure::Conflict);
     }
     if ticket
         .as_ref()
@@ -472,12 +384,7 @@ async fn recover(
         .ok()
         .and_then(|date| date.format(&Rfc3339).ok())
     else {
-        return problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "wait",
-            "Try again shortly.",
-        );
+        return problem(Failure::DependencyUnavailable);
     };
     (
         [(header::CACHE_CONTROL, "no-store")],

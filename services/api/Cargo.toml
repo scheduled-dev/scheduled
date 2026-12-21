@@ -14,6 +14,7 @@ hyper-util = { version = "0.1", features = ["service", "tokio"] }
 rcgen = { version = "=0.14.10", features = ["x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"
+scheduled-contracts = { path = "../../crates/support/scheduled-contracts", default-features = false }
 scheduled-postgres = { path = "../../crates/server/scheduled-postgres" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

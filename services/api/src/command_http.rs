@@ -1,5 +1,5 @@
 use crate::gateway::{
-    Gateway, VerifiedPeer, live_session, problem, resolve_actor, unsigned_identity,
+    Gateway, VerifiedPeer, live_session, problem, resolve_actor, storage_problem, unsigned_identity,
 };
 use axum::Json;
 use axum::extract::{
@@ -8,6 +8,7 @@ use axum::extract::{
 };
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use scheduled_contracts::failure::Failure;
 use scheduled_postgres::feed::{self, NoteCommand, Outcome, Read};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -76,38 +77,14 @@ struct Page {
 }
 
 fn unauthenticated() -> Response {
-    problem(
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-        "sign_in",
-        "Device authentication required.",
-    )
+    problem(Failure::Authentication)
 }
 fn concealed() -> Response {
-    problem(
-        StatusCode::NOT_FOUND,
-        "concealed",
-        "check_access",
-        "Workspace unavailable.",
-    )
+    problem(Failure::MissingResource)
 }
 fn invalid() -> Response {
-    problem(
-        StatusCode::BAD_REQUEST,
-        "invalid_request",
-        "refresh",
-        "Invalid request.",
-    )
+    problem(Failure::InvalidRequest)
 }
-fn unavailable() -> Response {
-    problem(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "unavailable",
-        "wait",
-        "Try again shortly.",
-    )
-}
-
 pub(crate) async fn create_note(
     State(gateway): State<Gateway>,
     Extension(peer): Extension<VerifiedPeer>,
@@ -127,8 +104,12 @@ pub(crate) async fn create_note(
     else {
         return invalid();
     };
-    let Ok(Json(note)) = input else {
-        return invalid();
+    let Json(note) = match input {
+        Ok(note) => note,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return problem(Failure::TooLarge);
+        }
+        Err(_) => return invalid(),
     };
     if headers.get_all("idempotency-key").iter().count() != 1 {
         return invalid();
@@ -161,19 +142,10 @@ pub(crate) async fn create_note(
             .into_response(),
         Ok(Ok(Outcome::Denied)) => concealed(),
         Ok(Ok(Outcome::Invalid)) => invalid(),
-        Ok(Ok(Outcome::Changed)) => problem(
-            StatusCode::CONFLICT,
-            "conflict",
-            "refresh",
-            "The request key has already been used.",
-        ),
-        Ok(Ok(Outcome::StaleSubject)) => problem(
-            StatusCode::PRECONDITION_FAILED,
-            "stale",
-            "refresh",
-            "Refresh the subject before saving.",
-        ),
-        _ => unavailable(),
+        Ok(Ok(Outcome::Changed)) => problem(Failure::Conflict),
+        Ok(Ok(Outcome::StaleSubject)) => problem(Failure::StaleResource),
+        Err(_) => problem(Failure::UnknownOutcome),
+        Ok(Err(error)) => storage_problem(error),
     }
 }
 
@@ -249,13 +221,9 @@ pub(crate) async fn changes(
             )
                 .into_response()
         }
-        Ok(Ok(Some((_, Read::StaleCursor)))) => problem(
-            StatusCode::GONE,
-            "expired",
-            "resnapshot",
-            "Refresh the workspace snapshot.",
-        ),
+        Ok(Ok(Some((_, Read::StaleCursor)))) => problem(Failure::StaleCursor),
         Ok(Ok(_)) => concealed(),
-        _ => unavailable(),
+        Err(_) => problem(Failure::Deadline),
+        Ok(Err(error)) => storage_problem(error),
     }
 }
