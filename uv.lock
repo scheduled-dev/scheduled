@@ -1,0 +1,19 @@
+version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[manifest]
+members = [
+    "scheduled-intelligence",
+    "scheduled-workflows",
+]
+
+[[package]]
+name = "scheduled-intelligence"
+version = "0.1.0"
+source = { virtual = "services/intelligence" }
+
+[[package]]
+name = "scheduled-workflows"
+version = "0.1.0"
+source = { virtual = "services/workflows" }
