@@ -2,6 +2,7 @@
 
 pub mod notes;
 pub mod processors;
+pub mod revocation;
 pub mod tenant;
 pub mod trust;
 

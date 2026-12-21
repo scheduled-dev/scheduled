@@ -2,6 +2,7 @@ use rcgen::{
     CertificateParams, CertificateSigningRequestParams, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
 };
+use scheduled_postgres::revocation::Target;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -29,8 +30,22 @@ pub(crate) struct Enrollment {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    Invite { principal: Uuid },
-    Pair { ticket: Uuid, csr: String },
+    Invite {
+        principal: Uuid,
+    },
+    Pair {
+        ticket: Uuid,
+        csr: String,
+    },
+    RevokeDevice {
+        device: Uuid,
+        expected_epoch: i64,
+    },
+    RevokeMembership {
+        workspace: Uuid,
+        principal: Uuid,
+        expected_epoch: i64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +53,7 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     Invited { ticket: Uuid },
     Paired { device: Uuid, certificate: String },
+    Revoked { stranded: Vec<Uuid> },
     Denied,
 }
 
@@ -95,7 +111,36 @@ impl Enrollment {
                     certificate: certificate.pem(),
                 })
             }
+            Request::RevokeDevice {
+                device,
+                expected_epoch,
+            } => self.revoke(Target::Device(device), expected_epoch).await,
+            Request::RevokeMembership {
+                workspace,
+                principal,
+                expected_epoch,
+            } => {
+                self.revoke(
+                    Target::Membership {
+                        workspace,
+                        principal,
+                    },
+                    expected_epoch,
+                )
+                .await
+            }
         }
+    }
+
+    async fn revoke(
+        &self,
+        target: Target,
+        epoch: i64,
+    ) -> Result<Reply, Box<dyn std::error::Error>> {
+        let stranded =
+            scheduled_postgres::revocation::revoke(&self.pool, self.installation, target, epoch)
+                .await?;
+        Ok(stranded.map_or(Reply::Denied, |stranded| Reply::Revoked { stranded }))
     }
 
     async fn handle(&self, mut incoming: UnixStream) -> io::Result<()> {

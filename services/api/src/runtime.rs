@@ -70,6 +70,10 @@ pub(crate) async fn serve_gateway() -> Result<(), Error> {
             "SCHEDULED_IDLE_TIMEOUT_MS",
             300_000,
         )?)),
+        revocation_poll: Duration::from_millis(u64::from(bounded(
+            "SCHEDULED_REVOCATION_POLL_MS",
+            2000,
+        )?)),
         max_connections: bounded("SCHEDULED_API_CONNECTION_LIMIT", 4096)? as usize,
         body_limit: bounded("SCHEDULED_API_MAX_BYTES", 4_194_304)? as usize,
         pool: database("SCHEDULED_DATABASE_URL_FILE").await?,
@@ -117,6 +121,19 @@ pub(crate) async fn operator(args: &[String]) -> Result<ExitCode, Error> {
             enrollment::Request::Pair {
                 ticket: Uuid::parse_str(ticket)?,
                 csr: value,
+            }
+        }
+        [operation, device, epoch] if operation == "revoke-device" => {
+            enrollment::Request::RevokeDevice {
+                device: Uuid::parse_str(device)?,
+                expected_epoch: epoch.parse()?,
+            }
+        }
+        [operation, workspace, principal, epoch] if operation == "revoke-membership" => {
+            enrollment::Request::RevokeMembership {
+                workspace: Uuid::parse_str(workspace)?,
+                principal: Uuid::parse_str(principal)?,
+                expected_epoch: epoch.parse()?,
             }
         }
         _ => return Ok(ExitCode::from(2)),

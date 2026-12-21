@@ -26,6 +26,13 @@ impl Actor {
             return Ok(None);
         }
         let mut tx = begin(pool, self.tenant, purpose).await?;
+        authority_lock(&mut tx, &self.membership_lock(), true).await?;
+        authority_lock(
+            &mut tx,
+            &device_lock(self.tenant.installation, self.device),
+            true,
+        )
+        .await?;
         sqlx::query(
             "SELECT set_config('scheduled.principal', $1::uuid::text, true),
                     set_config('scheduled.device', $2::uuid::text, true),
@@ -58,6 +65,35 @@ impl Actor {
             .await?;
         Ok(Some(tx))
     }
+
+    fn membership_lock(self) -> String {
+        member_lock(self.tenant, self.principal)
+    }
+}
+
+pub(crate) fn device_lock(installation: Uuid, device: Uuid) -> String {
+    format!("scheduled:device:{installation}:{device}")
+}
+
+pub(crate) fn member_lock(tenant: Tenant, principal: Uuid) -> String {
+    format!(
+        "scheduled:member:{}:{}:{principal}",
+        tenant.installation, tenant.workspace
+    )
+}
+
+pub(crate) async fn authority_lock(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: &str,
+    shared: bool,
+) -> Result<(), sqlx::Error> {
+    let query = if shared {
+        "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    } else {
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+    };
+    sqlx::query(query).bind(scope).execute(&mut **tx).await?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

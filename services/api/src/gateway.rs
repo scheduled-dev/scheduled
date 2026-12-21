@@ -1,5 +1,6 @@
 use axum::extract::{DefaultBodyLimit, Extension, Path, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
@@ -12,12 +13,13 @@ use scheduled_postgres::tenant::{Actor, Tenant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::convert::Infallible;
 use std::io::{self, BufReader};
 use std::sync::Arc;
 use std::time::Duration;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
@@ -28,6 +30,7 @@ pub(crate) struct Gateway {
     pub installation: Uuid,
     pub session_seconds: i64,
     pub request_timeout: Duration,
+    pub revocation_poll: Duration,
     pub max_connections: usize,
     pub body_limit: usize,
 }
@@ -98,20 +101,154 @@ fn concealed_note() -> Response {
     )
 }
 
+async fn resolve_actor(
+    gateway: &Gateway,
+    peer: &VerifiedPeer,
+    workspace: Uuid,
+) -> Result<Option<(Actor, String)>, sqlx::Error> {
+    let rows = scheduled_postgres::trust::resolve_peer(
+        &gateway.pool,
+        gateway.installation,
+        &peer.fingerprint,
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .find(|row| row.workspace == workspace)
+        .map(|row| {
+            (
+                Actor {
+                    tenant: Tenant {
+                        installation: gateway.installation,
+                        workspace,
+                    },
+                    principal: row.principal,
+                    device: row.device,
+                    membership_epoch: row.membership_epoch,
+                    device_epoch: row.device_epoch,
+                },
+                row.role,
+            )
+        }))
+}
+
+async fn live_session(peer: &VerifiedPeer) -> bool {
+    peer.ticket
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|session| session.expiry > OffsetDateTime::now_utc().unix_timestamp())
+}
+
+async fn events(
+    State(gateway): State<Gateway>,
+    Extension(peer): Extension<VerifiedPeer>,
+    Extension(changed): Extension<Arc<Notify>>,
+    Path(workspace): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if unsigned_identity(&headers) || !live_session(&peer).await {
+        return problem(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "sign_in",
+            "Device authentication required.",
+        );
+    }
+    if !headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|entry| entry.trim() == "text/event-stream")
+        })
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "refresh",
+            "Event stream required.",
+        );
+    }
+    let Ok(workspace) = Uuid::parse_str(&workspace) else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "concealed",
+            "check_access",
+            "Workspace unavailable.",
+        );
+    };
+    let Ok(Ok(Some((actor, role)))) = timeout(
+        gateway.request_timeout,
+        resolve_actor(&gateway, &peer, workspace),
+    )
+    .await
+    else {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "concealed",
+            "check_access",
+            "Workspace unavailable.",
+        );
+    };
+    if role == "guest" {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "concealed",
+            "check_access",
+            "Workspace unavailable.",
+        );
+    }
+    if headers.contains_key("last-event-id") {
+        return problem(
+            StatusCode::GONE,
+            "expired",
+            "resnapshot",
+            "Refresh the workspace snapshot.",
+        );
+    }
+    let stream = futures_util::stream::unfold(true, move |initial| {
+        let gateway = gateway.clone();
+        let peer = peer.clone();
+        let changed = changed.clone();
+        async move {
+            if initial {
+                return Some((
+                    Ok::<_, Infallible>(Event::default().comment("ready")),
+                    false,
+                ));
+            }
+            loop {
+                tokio::select! {
+                    _ = changed.notified() => {},
+                    _ = tokio::time::sleep(gateway.revocation_poll) => {},
+                }
+                if !live_session(&peer).await {
+                    return None;
+                }
+                let live = timeout(
+                    gateway.request_timeout,
+                    resolve_actor(&gateway, &peer, workspace),
+                )
+                .await;
+                if !matches!(live, Ok(Ok(Some((current, role)))) if current == actor && role != "guest")
+                {
+                    return None;
+                }
+            }
+        }
+    });
+    ([(header::CACHE_CONTROL, "no-store")], Sse::new(stream)).into_response()
+}
+
 async fn note(
     State(gateway): State<Gateway>,
     Extension(peer): Extension<VerifiedPeer>,
     Path((workspace, note)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if unsigned_identity(&headers)
-        || peer
-            .ticket
-            .lock()
-            .await
-            .as_ref()
-            .is_none_or(|session| session.expiry <= OffsetDateTime::now_utc().unix_timestamp())
-    {
+    if unsigned_identity(&headers) || !live_session(&peer).await {
         return problem(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
@@ -123,24 +260,8 @@ async fn note(
         return concealed_note();
     };
     let result = timeout(gateway.request_timeout, async {
-        let rows = scheduled_postgres::trust::resolve_peer(
-            &gateway.pool,
-            gateway.installation,
-            &peer.fingerprint,
-        )
-        .await?;
-        let Some(active) = rows.into_iter().find(|row| row.workspace == workspace) else {
+        let Some((actor, _)) = resolve_actor(&gateway, &peer, workspace).await? else {
             return Ok(None);
-        };
-        let actor = Actor {
-            tenant: Tenant {
-                installation: gateway.installation,
-                workspace,
-            },
-            principal: active.principal,
-            device: active.device,
-            membership_epoch: active.membership_epoch,
-            device_epoch: active.device_epoch,
         };
         scheduled_postgres::notes::read(&gateway.pool, actor, note).await
     })
@@ -372,9 +493,25 @@ pub(crate) async fn serve(
     let permit = Arc::new(Semaphore::new(gateway.max_connections));
     let request_timeout = gateway.request_timeout;
     let connection_timeout = Duration::from_secs(gateway.session_seconds as u64);
+    let changed = Arc::new(Notify::new());
+    let watch_connections = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy_with(gateway.pool.connect_options().as_ref().clone());
+    let wake = changed.clone();
+    tokio::spawn(async move {
+        if let Ok(mut watcher) = sqlx::postgres::PgListener::connect_with(&watch_connections).await
+            && watcher.listen("scheduled_authority_changed").await.is_ok()
+        {
+            while watcher.recv().await.is_ok() {
+                wake.notify_waiters();
+            }
+        }
+    });
     let routes = Router::new()
         .route("/api/v1/session", post(recover))
         .route("/api/v1/workspaces/{workspace}/notes/{id}", get(note))
+        .route("/api/v1/workspaces/{workspace}/events", get(events))
+        .layer(Extension(changed))
         .layer(DefaultBodyLimit::max(gateway.body_limit))
         .with_state(gateway);
     loop {

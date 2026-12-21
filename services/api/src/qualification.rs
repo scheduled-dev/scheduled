@@ -4,6 +4,7 @@ use hyper::{Request, StatusCode, body::Bytes};
 use hyper_util::rt::TokioIo;
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
 use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use scheduled_postgres::tenant::{Actor, Tenant};
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -114,10 +115,11 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
     let web = tokio::spawn(gateway::serve(
         listener,
         gateway::Gateway {
-            pool: app_pool,
+            pool: app_pool.clone(),
             installation,
             session_seconds: 900,
             request_timeout: DEADLINE,
+            revocation_poll: Duration::from_millis(100),
             max_connections: 8,
             body_limit: 2048,
         },
@@ -197,7 +199,7 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
     let unsigned = timeout(
         DEADLINE,
         request(
-            connector,
+            connector.clone(),
             address,
             "X-Scheduled-Principal: signed-claim\r\n",
         ),
@@ -208,8 +210,119 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
     assert!(unsigned.starts_with("HTTP/1.1 401"));
     assert!(!unsigned.contains("signed-claim"));
     guest_note(address, &server_ca, &path).await;
+    revocation(
+        address,
+        connector,
+        &path,
+        app_pool,
+        Actor {
+            tenant: Tenant {
+                installation,
+                workspace: Uuid::from_u128(1),
+            },
+            principal,
+            device,
+            membership_epoch: 2,
+            device_epoch: 1,
+        },
+    )
+    .await;
     web.abort();
     operator.abort();
+}
+
+async fn revocation(
+    address: SocketAddr,
+    connector: TlsConnector,
+    path: &std::path::Path,
+    pool: sqlx::PgPool,
+    actor: Actor,
+) {
+    let obligation = Uuid::from_u128(0x83);
+    assert!(
+        scheduled_postgres::revocation::start(&pool, actor, obligation)
+            .await
+            .unwrap()
+    );
+    let rejected = enrollment::submit(
+        path,
+        enrollment::Request::RevokeMembership {
+            workspace: actor.tenant.workspace,
+            principal: actor.principal,
+            expected_epoch: 2,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(rejected, enrollment::Reply::Denied));
+
+    let stream = connector
+        .clone()
+        .connect(
+            ServerName::try_from("localhost").unwrap(),
+            TcpStream::connect(address).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    let driver = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let session = Request::post("/api/v1/session")
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("idempotency-key", "revoke-fixture")
+        .body(Full::new(Bytes::from_static(
+            br#"{"protocol":1,"clientBuild":"fixture"}"#,
+        )))
+        .unwrap();
+    let recovered = sender.send_request(session).await.unwrap();
+    assert_eq!(recovered.status(), StatusCode::OK);
+    recovered.into_body().collect().await.unwrap();
+
+    let events = Request::get(format!(
+        "/api/v1/workspaces/{}/events",
+        actor.tenant.workspace
+    ))
+    .header("host", "localhost")
+    .header("accept", "text/event-stream")
+    .body(Full::<Bytes>::default())
+    .unwrap();
+    let response = sender.send_request(events).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut events = response.into_body();
+    let first = timeout(DEADLINE, events.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let frame = first.into_data().unwrap();
+    assert!(frame.starts_with(b":ready") || frame.starts_with(b": ready"));
+
+    let revoked = enrollment::submit(
+        path,
+        enrollment::Request::RevokeDevice {
+            device: actor.device,
+            expected_epoch: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let enrollment::Reply::Revoked { stranded } = revoked else {
+        panic!("operator did not revoke fixture device");
+    };
+    assert_eq!(stranded, [obligation]);
+    assert!(timeout(DEADLINE, events.frame()).await.unwrap().is_none());
+    assert!(
+        !scheduled_postgres::revocation::finish(&pool, actor, obligation, Uuid::from_u128(0x84))
+            .await
+            .unwrap()
+    );
+    let response = request(connector, address, "").await.unwrap();
+    assert!(response.starts_with("HTTP/1.1 401"));
+    driver.abort();
 }
 
 async fn guest_note(address: SocketAddr, server_ca: &str, path: &std::path::Path) {

@@ -49,7 +49,7 @@ pub async fn resolve_peer(
         .collect())
 }
 
-async fn enrollment_tx(
+pub(crate) async fn enrollment_tx(
     pool: &PgPool,
     installation: Uuid,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
