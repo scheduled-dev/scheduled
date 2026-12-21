@@ -1,3 +1,4 @@
+use scheduled_postgres::feed::{self, NoteCommand, Outcome, Read};
 use scheduled_postgres::processors::{self, Admission, Decision, Destination};
 use scheduled_postgres::tenant::{Actor, Purpose, Tenant};
 use sqlx::{PgConnection, PgPool};
@@ -324,4 +325,103 @@ async fn processor_admission_requires_current_audited_consent() {
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn note_command_and_feed_publish_one_committed_result() {
+    let pool = pool().await;
+    let actor = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x11),
+        device: Uuid::from_u128(0x11),
+        membership_epoch: 2,
+        device_epoch: 4,
+    };
+    let command = |body| NoteCommand {
+        key: "fixture-note-command",
+        body,
+        subject: None,
+    };
+    let mut interrupted = actor
+        .begin(&pool, Purpose::ManualWrite)
+        .await
+        .unwrap()
+        .unwrap();
+    let Outcome::Accepted(uncommitted) =
+        feed::prepare_note(&mut interrupted, actor, command("manual note"), 60)
+            .await
+            .unwrap()
+    else {
+        panic!("fixture note was not staged");
+    };
+    interrupted.rollback().await.unwrap();
+    assert!(
+        scheduled_postgres::notes::read(&pool, actor, uncommitted.resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let outcome = feed::create_note(&pool, actor, command("manual note"), 60)
+        .await
+        .unwrap();
+    let Outcome::Accepted(receipt) = outcome else {
+        panic!("note command did not commit");
+    };
+    assert_eq!(
+        feed::create_note(&pool, actor, command("manual note"), 60)
+            .await
+            .unwrap(),
+        outcome
+    );
+    assert_eq!(
+        feed::create_note(&pool, actor, command("different body"), 60)
+            .await
+            .unwrap(),
+        Outcome::Changed
+    );
+    let Read::Page(page) = feed::changes(&pool, actor, Some(receipt.cursor), 10, 60)
+        .await
+        .unwrap()
+    else {
+        panic!("committed cursor did not bind to its viewer");
+    };
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].id, receipt.operation);
+    assert_eq!(page.rows[0].resource, receipt.resource);
+    assert_eq!(page.floor, 1);
+    let Read::Page(next) = feed::changes(&pool, actor, page.next, 10, 60)
+        .await
+        .unwrap()
+    else {
+        panic!("next cursor did not resolve");
+    };
+    assert!(next.rows.is_empty());
+    let other = Actor {
+        principal: Uuid::from_u128(0x22),
+        device: Uuid::from_u128(0x22),
+        membership_epoch: 3,
+        device_epoch: 5,
+        ..actor
+    };
+    assert!(matches!(
+        feed::changes(&pool, other, page.next, 10, 60)
+            .await
+            .unwrap(),
+        Read::StaleCursor
+    ));
+
+    let mut tx = actor
+        .begin(&pool, Purpose::ManualRead)
+        .await
+        .unwrap()
+        .unwrap();
+    let audit_and_outbox: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM scheduled_tenants.domain_audit),
+                (SELECT count(*) FROM scheduled_tenants.domain_outbox)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(audit_and_outbox, (1, 1));
 }

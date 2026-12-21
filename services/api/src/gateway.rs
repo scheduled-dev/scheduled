@@ -9,7 +9,10 @@ use axum::{
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier};
-use scheduled_postgres::tenant::{Actor, Tenant};
+use scheduled_postgres::{
+    feed,
+    tenant::{Actor, Tenant},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -31,12 +34,13 @@ pub(crate) struct Gateway {
     pub session_seconds: i64,
     pub request_timeout: Duration,
     pub revocation_poll: Duration,
+    pub feed_cursor_ttl: i32,
     pub max_connections: usize,
     pub body_limit: usize,
 }
 
 #[derive(Clone)]
-struct VerifiedPeer {
+pub(crate) struct VerifiedPeer {
     fingerprint: [u8; 32],
     ticket: Arc<Mutex<Option<Session>>>,
 }
@@ -81,7 +85,7 @@ struct NoteResponse {
     body: String,
 }
 
-fn unsigned_identity(headers: &HeaderMap) -> bool {
+pub(crate) fn unsigned_identity(headers: &HeaderMap) -> bool {
     [
         "x-scheduled-principal",
         "x-scheduled-device",
@@ -101,7 +105,7 @@ fn concealed_note() -> Response {
     )
 }
 
-async fn resolve_actor(
+pub(crate) async fn resolve_actor(
     gateway: &Gateway,
     peer: &VerifiedPeer,
     workspace: Uuid,
@@ -132,7 +136,7 @@ async fn resolve_actor(
         }))
 }
 
-async fn live_session(peer: &VerifiedPeer) -> bool {
+pub(crate) async fn live_session(peer: &VerifiedPeer) -> bool {
     peer.ticket
         .lock()
         .await
@@ -200,7 +204,18 @@ async fn events(
             "Workspace unavailable.",
         );
     }
-    if headers.contains_key("last-event-id") {
+    let cursor = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| Uuid::parse_str(value).ok());
+    let first = timeout(
+        gateway.request_timeout,
+        feed::changes(&gateway.pool, actor, cursor, 1, gateway.feed_cursor_ttl),
+    )
+    .await;
+    if (headers.contains_key("last-event-id") && cursor.is_none())
+        || matches!(first, Ok(Ok(feed::Read::StaleCursor)))
+    {
         return problem(
             StatusCode::GONE,
             "expired",
@@ -208,37 +223,73 @@ async fn events(
             "Refresh the workspace snapshot.",
         );
     }
-    let stream = futures_util::stream::unfold(true, move |initial| {
-        let gateway = gateway.clone();
-        let peer = peer.clone();
-        let changed = changed.clone();
-        async move {
-            if initial {
-                return Some((
-                    Ok::<_, Infallible>(Event::default().comment("ready")),
-                    false,
-                ));
+    let Ok(Ok(feed::Read::Page(page))) = first else {
+        return problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "wait",
+            "Try again shortly.",
+        );
+    };
+    let stream = futures_util::stream::unfold(
+        (true, cursor, Some(page)),
+        move |(initial, mut cursor, mut page)| {
+            let gateway = gateway.clone();
+            let peer = peer.clone();
+            let changed = changed.clone();
+            async move {
+                if initial {
+                    return Some((
+                        Ok::<_, Infallible>(Event::default().comment("ready")),
+                        (false, cursor, page),
+                    ));
+                }
+                loop {
+                    if !live_session(&peer).await {
+                        return None;
+                    }
+                    let live = timeout(
+                        gateway.request_timeout,
+                        resolve_actor(&gateway, &peer, workspace),
+                    )
+                    .await;
+                    if !matches!(live, Ok(Ok(Some((current, role)))) if current == actor && role != "guest")
+                    {
+                        return None;
+                    }
+                    let current = if let Some(page) = page.take() {
+                        page
+                    } else {
+                        let result = timeout(
+                            gateway.request_timeout,
+                            feed::changes(&gateway.pool, actor, cursor, 1, gateway.feed_cursor_ttl),
+                        )
+                        .await;
+                        let Ok(Ok(feed::Read::Page(current))) = result else {
+                            return None;
+                        };
+                        current
+                    };
+                    cursor = current.next;
+                    if let (Some(change), Some(token)) = (current.rows.first(), cursor) {
+                        let hint = serde_json::json!({
+                            "type": "note.changed.v1", "id": change.id, "resource": change.resource,
+                            "cursor": token, "version": change.version, "grantEpoch": actor.membership_epoch,
+                        });
+                        let event = Event::default()
+                            .id(token.to_string())
+                            .event("note.changed.v1")
+                            .data(hint.to_string());
+                        return Some((Ok(event), (false, cursor, None)));
+                    }
+                    tokio::select! {
+                        _ = changed.notified() => {},
+                        _ = tokio::time::sleep(gateway.revocation_poll) => {},
+                    }
+                }
             }
-            loop {
-                tokio::select! {
-                    _ = changed.notified() => {},
-                    _ = tokio::time::sleep(gateway.revocation_poll) => {},
-                }
-                if !live_session(&peer).await {
-                    return None;
-                }
-                let live = timeout(
-                    gateway.request_timeout,
-                    resolve_actor(&gateway, &peer, workspace),
-                )
-                .await;
-                if !matches!(live, Ok(Ok(Some((current, role)))) if current == actor && role != "guest")
-                {
-                    return None;
-                }
-            }
-        }
-    });
+        },
+    );
     ([(header::CACHE_CONTROL, "no-store")], Sse::new(stream)).into_response()
 }
 
@@ -295,7 +346,7 @@ fn identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
 }
 
-fn problem(
+pub(crate) fn problem(
     status: StatusCode,
     code: &'static str,
     remedy: &'static str,
@@ -500,7 +551,10 @@ pub(crate) async fn serve(
     let wake = changed.clone();
     tokio::spawn(async move {
         if let Ok(mut watcher) = sqlx::postgres::PgListener::connect_with(&watch_connections).await
-            && watcher.listen("scheduled_authority_changed").await.is_ok()
+            && watcher
+                .listen_all(["scheduled_authority_changed", "scheduled_feed_changed"])
+                .await
+                .is_ok()
         {
             while watcher.recv().await.is_ok() {
                 wake.notify_waiters();
@@ -509,6 +563,14 @@ pub(crate) async fn serve(
     });
     let routes = Router::new()
         .route("/api/v1/session", post(recover))
+        .route(
+            "/api/v1/workspaces/{workspace}/notes",
+            post(crate::command_http::create_note),
+        )
+        .route(
+            "/api/v1/workspaces/{workspace}/changes",
+            get(crate::command_http::changes),
+        )
         .route("/api/v1/workspaces/{workspace}/notes/{id}", get(note))
         .route("/api/v1/workspaces/{workspace}/events", get(events))
         .layer(Extension(changed))

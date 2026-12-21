@@ -74,6 +74,7 @@ pub(crate) async fn serve_gateway() -> Result<(), Error> {
             "SCHEDULED_REVOCATION_POLL_MS",
             2000,
         )?)),
+        feed_cursor_ttl: bounded("SCHEDULED_FEED_CURSOR_TTL_S", 2_592_000)? as i32,
         max_connections: bounded("SCHEDULED_API_CONNECTION_LIMIT", 4096)? as usize,
         body_limit: bounded("SCHEDULED_API_MAX_BYTES", 4_194_304)? as usize,
         pool: database("SCHEDULED_DATABASE_URL_FILE").await?,

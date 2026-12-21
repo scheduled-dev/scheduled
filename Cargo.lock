@@ -1505,6 +1505,7 @@ dependencies = [
 name = "scheduled-postgres"
 version = "0.1.0"
 dependencies = [
+ "sha2",
  "sqlx",
  "tokio",
  "uuid",

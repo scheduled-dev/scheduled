@@ -120,6 +120,7 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
             session_seconds: 900,
             request_timeout: DEADLINE,
             revocation_poll: Duration::from_millis(100),
+            feed_cursor_ttl: 600,
             max_connections: 8,
             body_limit: 2048,
         },
@@ -282,12 +283,54 @@ async fn revocation(
     assert_eq!(recovered.status(), StatusCode::OK);
     recovered.into_body().collect().await.unwrap();
 
+    let note_path = format!("/api/v1/workspaces/{}/notes", actor.tenant.workspace);
+    let create = || {
+        Request::post(&note_path)
+            .header("host", "localhost")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "fixture-http-command")
+            .body(Full::new(Bytes::from_static(
+                br#"{"body":"fixture private note"}"#,
+            )))
+            .unwrap()
+    };
+    let first = sender.send_request(create()).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let accepted = first.into_body().collect().await.unwrap().to_bytes();
+    let replay = sender.send_request(create()).await.unwrap();
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(
+        replay.into_body().collect().await.unwrap().to_bytes(),
+        accepted
+    );
+    let accepted: serde_json::Value = serde_json::from_slice(&accepted).unwrap();
+    let query = Request::get(format!(
+        "/api/v1/workspaces/{}/changes?cursor={}",
+        actor.tenant.workspace,
+        accepted["cursor"].as_str().unwrap()
+    ))
+    .header("host", "localhost")
+    .body(Full::<Bytes>::default())
+    .unwrap();
+    let response = sender.send_request(query).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        body["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == accepted["operation"])
+    );
+
     let events = Request::get(format!(
         "/api/v1/workspaces/{}/events",
         actor.tenant.workspace
     ))
     .header("host", "localhost")
     .header("accept", "text/event-stream")
+    .header("last-event-id", body["next"].as_str().unwrap())
     .body(Full::<Bytes>::default())
     .unwrap();
     let response = sender.send_request(events).await.unwrap();

@@ -66,6 +66,7 @@ async fn main() -> ExitCode {
         }
     }
 }
+mod command_http;
 mod enrollment;
 mod gateway;
 #[cfg(test)]
