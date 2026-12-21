@@ -66,8 +66,11 @@ printf '%s\n' '{"core":"unready","case":"before-store-initialization"}'
 if [[ "$lane" == tenant ]]; then
     sql=("${compose[@]}" exec -T database psql --no-psqlrc --set ON_ERROR_STOP=1 --username scheduled_fixture --dbname scheduled)
     "${sql[@]}" < db/roles.sql
-    { printf '%s\n' 'SET SESSION AUTHORIZATION scheduled_migrator;'; cat db/migrations/0001_tenant_storage.sql; } | "${sql[@]}"
+    for migration in db/migrations/*.sql; do
+        { printf '%s\n' 'SET SESSION AUTHORIZATION scheduled_migrator;'; cat "$migration"; } | "${sql[@]}"
+    done
     "${sql[@]}" < tests/authority/tenant-seed.sql
+    "${sql[@]}" < tests/authority/actor-seed.sql
     "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
     exit 0
 fi

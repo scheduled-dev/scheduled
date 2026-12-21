@@ -8,6 +8,51 @@ pub struct Tenant {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Actor {
+    pub tenant: Tenant,
+    pub principal: Uuid,
+    pub device: Uuid,
+    pub membership_epoch: i64,
+    pub device_epoch: i64,
+}
+
+impl Actor {
+    pub async fn begin(
+        self,
+        pool: &PgPool,
+        purpose: Purpose,
+    ) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
+        if self.membership_epoch <= 0 || self.device_epoch <= 0 {
+            return Ok(None);
+        }
+        let mut tx = begin(pool, self.tenant, purpose).await?;
+        sqlx::query(
+            "SELECT set_config('scheduled.principal', $1::uuid::text, true),
+                    set_config('scheduled.device', $2::uuid::text, true),
+                    set_config('scheduled.membership_epoch', $3::bigint::text, true),
+                    set_config('scheduled.device_epoch', $4::bigint::text, true)",
+        )
+        .bind(self.principal)
+        .bind(self.device)
+        .bind(self.membership_epoch)
+        .bind(self.device_epoch)
+        .execute(&mut *tx)
+        .await?;
+        let active: bool = sqlx::query_scalar("SELECT scheduled_tenants.active_actor($1, $2, $3)")
+            .bind(self.tenant.installation)
+            .bind(self.tenant.workspace)
+            .bind(self.principal)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !active {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        Ok(Some(tx))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Purpose {
     ManualRead,
     ManualWrite,

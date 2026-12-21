@@ -1,4 +1,4 @@
-use scheduled_postgres::tenant::{Purpose, Tenant};
+use scheduled_postgres::tenant::{Actor, Purpose, Tenant};
 use sqlx::{PgConnection, PgPool};
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -119,4 +119,63 @@ async fn ownership_and_composite_constraints_remain_fenced() {
         Some("23503")
     );
     tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn same_display_name_never_grants_another_principals_records() {
+    let pool = pool().await;
+    let first = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x11),
+        device: Uuid::from_u128(0x11),
+        membership_epoch: 2,
+        device_epoch: 4,
+    };
+    let second = Actor {
+        principal: Uuid::from_u128(0x22),
+        device: Uuid::from_u128(0x22),
+        membership_epoch: 3,
+        device_epoch: 5,
+        ..first
+    };
+    for (actor, expected) in [
+        (first, "First Alex private"),
+        (second, "Second Alex private"),
+    ] {
+        let mut tx = actor
+            .begin(&pool, Purpose::ManualRead)
+            .await
+            .unwrap()
+            .unwrap();
+        let records: Vec<String> =
+            sqlx::query_scalar("SELECT title FROM scheduled_tenants.personal_record")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(records, [expected]);
+        tx.commit().await.unwrap();
+    }
+    for forged in [
+        Actor {
+            device: second.device,
+            ..first
+        },
+        Actor {
+            membership_epoch: 1,
+            ..first
+        },
+        Actor {
+            device_epoch: 3,
+            ..first
+        },
+    ] {
+        assert!(
+            forged
+                .begin(&pool, Purpose::ManualRead)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }
