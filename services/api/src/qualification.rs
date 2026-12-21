@@ -16,6 +16,8 @@ use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
 const DEADLINE: Duration = Duration::from_secs(5);
+#[path = "../../../tests/authority/four_company.rs"]
+mod four_company;
 
 #[tokio::test]
 async fn problem_responses_keep_backend_diagnostics_private() {
@@ -110,6 +112,10 @@ async fn request(
 #[tokio::test]
 #[ignore = "requires the isolated enrollment fixture"]
 async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
+    exercise_operator(false).await;
+}
+
+async fn exercise_operator(four_companies: bool) {
     assert_eq!(
         std::env::var("SCHEDULED_ENVIRONMENT").as_deref(),
         Ok("test")
@@ -225,7 +231,13 @@ async fn operator_pairs_once_and_certified_device_recovers_a_scoped_session() {
     let body: serde_json::Value = serde_json::from_str(message).unwrap();
     assert_eq!(body["device"], device.to_string());
     assert_eq!(body["principal"], principal.to_string());
-    assert_eq!(body["workspaces"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        body["workspaces"].as_array().unwrap().len(),
+        if four_companies { 4 } else { 1 }
+    );
+    if four_companies {
+        four_company::switch(address, connector.clone(), device).await;
+    }
 
     let unsigned = timeout(
         DEADLINE,

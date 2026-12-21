@@ -3,8 +3,8 @@ set -euo pipefail
 
 lane=${1:-foundation}
 case "$lane" in
-    foundation | tenant | enrollment | authority) ;;
-    *) printf '%s\n' 'Select foundation, tenant, enrollment or authority.' >&2; exit 2 ;;
+    foundation | tenant | enrollment | authority | four-company) ;;
+    *) printf '%s\n' 'Select foundation, tenant, enrollment, authority or four-company.' >&2; exit 2 ;;
 esac
 
 out="${EXTBUILD_OUTPUT_DIR:-$PWD/target/local-stack}"
@@ -45,7 +45,7 @@ docker --context "$context" run --rm \
 if [[ "$lane" != foundation ]]; then
     case "$lane" in
         tenant) tests=(-p scheduled-postgres --test tenant); artifacts=(tenant) ;;
-        enrollment) tests=(-p scheduled-api --bin scheduled-api); artifacts=(scheduled-api) ;;
+        enrollment | four-company) tests=(-p scheduled-api --bin scheduled-api); artifacts=(scheduled-api) ;;
         authority) tests=(-p scheduled-postgres -p scheduled-api); artifacts=(tenant scheduled-api) ;;
     esac
     docker --context "$context" run --rm \
@@ -83,13 +83,24 @@ if [[ "$lane" != foundation ]]; then
     "${sql[@]}" < tests/authority/share-seed.sql
     "${sql[@]}" < tests/authority/processor-seed.sql
     "${sql[@]}" < tests/authority/budget-seed.sql
-    if [[ "$lane" != enrollment ]]; then
+    if [[ "$lane" == four-company ]]; then
+        "${sql[@]}" < tests/authority/four-company-seed.sql
+    fi
+    if [[ "$lane" == tenant || "$lane" == authority ]]; then
         "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
     fi
     if [[ "$lane" != tenant ]]; then
+        selectors=(--include-ignored --skip four_company)
+        if [[ "$lane" == four-company ]]; then
+            selectors=(--ignored --exact qualification::four_company::companies_keep_authority_separate)
+        fi
         status=0
         "${compose[@]}" run --rm -T --no-deps enrollment_probe \
-            /fixture/scheduled-test-enrollment --include-ignored --nocapture > "$out/enrollment.log" 2>&1 || status=$?
+            /fixture/scheduled-test-enrollment --nocapture "${selectors[@]}" > "$out/enrollment.log" 2>&1 || status=$?
+        if ! rg -q '^running [1-9][0-9]* tests?$' "$out/enrollment.log"; then
+            printf '%s\n' 'The enrollment selector collected no tests.' >&2
+            exit 1
+        fi
         "${compose[@]}" logs --no-color database > "$out/database.log"
         if rg -q 'fixture-rejected-(message|secret)-canary|fixture-provider-stack|fixture-raw-payload' \
             "$out/enrollment.log" "$out/database.log"; then

@@ -47,7 +47,7 @@ test-integration lane='foundation':
     bash scripts/check-fixture-stack.sh {{quote(lane)}}
 
 test-e2e:
-    @sh tools/require-lane.sh 'End-to-end suite'
+    bash scripts/check-fixture-stack.sh four-company
 
 test-harness:
     uv run --locked --no-python-downloads python -B tests/harness/qualify.py
