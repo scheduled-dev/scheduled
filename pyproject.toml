@@ -1,2 +1,7 @@
 [tool.uv.workspace]
-members = ["python/packages/scheduled_contracts", "services/intelligence", "services/workflows"]
+members = [
+    "python/packages/scheduled_config",
+    "python/packages/scheduled_contracts",
+    "services/intelligence",
+    "services/workflows",
+]

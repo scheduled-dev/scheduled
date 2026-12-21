@@ -17,8 +17,8 @@ dev:
 dev-macos:
     @sh tools/require-lane.sh 'Mac test API'
 
-config-check:
-    @sh tools/require-lane.sh 'Runtime configuration registry'
+config-check owner profile:
+    uv run --locked --package scheduled-config --no-python-downloads python -B scripts/config-check.py {{quote(owner)}} --profile {{quote(profile)}}
 
 generate:
     @sh tools/require-lane.sh 'Contract generation'
@@ -39,6 +39,8 @@ lint:
 test:
     cargo test --locked --workspace
     sh tools/check-python.sh
+    uv run --locked --package scheduled-config --no-python-downloads python -B -m unittest discover -s tests/config
+    python3 -B config/generate-examples.py --check
 
 test-integration:
     @sh tools/require-lane.sh 'Synthetic integration suite'
