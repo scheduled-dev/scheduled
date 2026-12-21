@@ -1,5 +1,4 @@
 # Contributing
 
-Keep changes focused. Run the checks for the paths you change.
-
-Use a Developer Certificate of Origin sign-off on each contribution.
+Run `just verify` before submitting changes. Sign off each commit under the
+Developer Certificate of Origin.
