@@ -18,6 +18,14 @@ use uuid::Uuid;
 const DEADLINE: Duration = Duration::from_secs(5);
 #[path = "../../../tests/authority/four_company.rs"]
 mod four_company;
+#[path = "../../../tests/authority/seed_payloads.rs"]
+mod seed_payloads;
+
+fn fixture_cipher() -> scheduled_postgres::payload::PayloadCipher {
+    let path = std::env::var_os("SCHEDULED_NOTE_ENCRYPTION_KEY_FILE").expect("fixture key path");
+    let file = std::fs::read_to_string(path).expect("fixture key file");
+    scheduled_postgres::payload::PayloadCipher::from_hex(&file).expect("fixture key")
+}
 
 #[tokio::test]
 async fn problem_responses_keep_backend_diagnostics_private() {
@@ -152,6 +160,7 @@ async fn exercise_operator(four_companies: bool) {
         listener,
         gateway::Gateway {
             pool: app_pool.clone(),
+            note_cipher: std::sync::Arc::new(fixture_cipher()),
             installation,
             session_seconds: 900,
             request_timeout: DEADLINE,

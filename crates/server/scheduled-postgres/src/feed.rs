@@ -89,11 +89,12 @@ pub async fn create_note(
     actor: Actor,
     command: NoteCommand<'_>,
     cursor_ttl: i32,
+    cipher: &crate::payload::PayloadCipher,
 ) -> Result<Outcome, sqlx::Error> {
     let Some(mut tx) = actor.begin(pool, Purpose::ManualWrite).await? else {
         return Ok(Outcome::Denied);
     };
-    let result = prepare_note(&mut tx, actor, command, cursor_ttl).await?;
+    let result = prepare_note(&mut tx, actor, command, cursor_ttl, cipher).await?;
     tx.commit().await?;
     Ok(result)
 }
@@ -103,6 +104,7 @@ pub async fn prepare_note(
     actor: Actor,
     command: NoteCommand<'_>,
     cursor_ttl: i32,
+    cipher: &crate::payload::PayloadCipher,
 ) -> Result<Outcome, sqlx::Error> {
     if command.body.is_empty()
         || command.body.chars().count() > 4096
@@ -142,8 +144,11 @@ pub async fn prepare_note(
     }
     if let Some((id, expected)) = command.subject {
         let actual: Option<i64> = sqlx::query_scalar(
-            "SELECT version FROM scheduled_tenants.personal_record
-             WHERE (installation_id, workspace_id, principal_id, id) = ($1,$2,$3,$4)",
+            "SELECT note.version FROM scheduled_tenants.personal_record AS note
+             JOIN scheduled_tenants.note_key AS key
+               ON (key.installation_id,key.workspace_id,key.principal_id,key.note_id)
+                = (note.installation_id,note.workspace_id,note.principal_id,note.id)
+             WHERE (note.installation_id,note.workspace_id,note.principal_id,note.id) = ($1,$2,$3,$4)",
         )
         .bind(scope.installation)
         .bind(scope.workspace)
@@ -157,6 +162,16 @@ pub async fn prepare_note(
     }
     let resource = Uuid::new_v4();
     let operation = Uuid::new_v4();
+    let sealed = cipher
+        .encrypt_note(
+            crate::payload::RecordScope {
+                tenant: scope,
+                owner: actor.principal,
+                note: resource,
+            },
+            command.body,
+        )
+        .map_err(sqlx::Error::Io)?;
     let sequence: i64 = sqlx::query_scalar(
         "INSERT INTO scheduled_tenants.viewer_stream VALUES ($1,$2,$3,1)
          ON CONFLICT (installation_id, workspace_id, principal_id) DO UPDATE SET sequence = viewer_stream.sequence + 1
@@ -164,18 +179,26 @@ pub async fn prepare_note(
     ).bind(scope.installation).bind(scope.workspace).bind(actor.principal).fetch_one(&mut **tx).await?;
     sqlx::query(
         "INSERT INTO scheduled_tenants.personal_record
-           (installation_id,workspace_id,principal_id,id,body,version,subject_note,subject_version)
+           (installation_id,workspace_id,principal_id,id,ciphertext,version,subject_note,subject_version)
          VALUES ($1,$2,$3,$4,$5,1,$6,$7)",
     )
     .bind(scope.installation)
     .bind(scope.workspace)
     .bind(actor.principal)
     .bind(resource)
-    .bind(command.body)
+    .bind(sealed.body)
     .bind(command.subject.map(|(id, _)| id))
     .bind(command.subject.map(|(_, version)| version))
     .execute(&mut **tx)
     .await?;
+    sqlx::query("INSERT INTO scheduled_tenants.note_key VALUES ($1,$2,$3,$4,$5)")
+        .bind(scope.installation)
+        .bind(scope.workspace)
+        .bind(actor.principal)
+        .bind(resource)
+        .bind(sealed.key)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "INSERT INTO scheduled_tenants.feed_event VALUES ($1,$2,$3,$4,$5,$6,1,'note.changed.v1')",
     )

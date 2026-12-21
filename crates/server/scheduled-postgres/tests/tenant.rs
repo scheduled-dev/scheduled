@@ -1,11 +1,17 @@
 use scheduled_postgres::budget::{self, Priority, Settlement, State, Unit};
 use scheduled_postgres::feed::{self, NoteCommand, Outcome, Read};
+use scheduled_postgres::payload::PayloadCipher;
 use scheduled_postgres::processors::{self, Admission, Decision, Destination};
 use scheduled_postgres::tenant::{Actor, Purpose, Tenant};
 use sqlx::{PgConnection, PgPool};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use uuid::Uuid;
+
+fn cipher() -> PayloadCipher {
+    let path = std::env::var_os("SCHEDULED_NOTE_ENCRYPTION_KEY_FILE").unwrap();
+    PayloadCipher::from_hex(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
 
 fn scope(installation: u128, workspace: u128) -> Tenant {
     Tenant {
@@ -117,7 +123,7 @@ async fn parallel_reservations_preserve_live_capacity_and_unknown_billing() {
         State::Cancelled
     );
     assert!(
-        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1))
+        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1), &cipher())
             .await
             .unwrap()
             .is_some()
@@ -264,13 +270,19 @@ async fn same_display_name_never_grants_another_principals_records() {
             .await
             .unwrap()
             .unwrap();
-        let records: Vec<String> =
-            sqlx::query_scalar("SELECT body FROM scheduled_tenants.personal_record")
+        let records: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM scheduled_tenants.personal_record WHERE id=$1")
+                .bind(Uuid::from_u128(1))
                 .fetch_all(&mut *tx)
                 .await
                 .unwrap();
-        assert_eq!(records, [expected]);
+        assert_eq!(records, [Uuid::from_u128(1)]);
         tx.commit().await.unwrap();
+        let note = scheduled_postgres::notes::read(&pool, actor, records[0], &cipher())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.body, expected);
     }
     for forged in [
         Actor {
@@ -314,27 +326,27 @@ async fn shares_disclose_only_the_current_named_excerpt() {
     };
     let share = Uuid::from_u128(0x55);
     let source = Uuid::from_u128(1);
-    let note = scheduled_postgres::notes::read(&pool, guest, share)
+    let note = scheduled_postgres::notes::read(&pool, guest, share, &cipher())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(note.id, share);
     assert_eq!(note.body, "Shared excerpt");
     assert!(
-        scheduled_postgres::notes::read(&pool, guest, source)
+        scheduled_postgres::notes::read(&pool, guest, source, &cipher())
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        scheduled_postgres::notes::read(&pool, guest, Uuid::from_u128(0x66))
+        scheduled_postgres::notes::read(&pool, guest, Uuid::from_u128(0x66), &cipher())
             .await
             .unwrap()
             .is_none()
     );
     for id in [share, source] {
         assert!(
-            scheduled_postgres::notes::read(&pool, administrator, id)
+            scheduled_postgres::notes::read(&pool, administrator, id, &cipher())
                 .await
                 .unwrap()
                 .is_none()
@@ -434,7 +446,7 @@ async fn processor_admission_requires_current_audited_consent() {
             .is_none()
     );
     assert!(
-        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1))
+        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1), &cipher())
             .await
             .unwrap()
             .is_some()
@@ -457,13 +469,14 @@ async fn note_command_and_feed_publish_one_committed_result() {
         body,
         subject: None,
     };
+    let cipher = cipher();
     let mut interrupted = actor
         .begin(&pool, Purpose::ManualWrite)
         .await
         .unwrap()
         .unwrap();
     let Outcome::Accepted(uncommitted) =
-        feed::prepare_note(&mut interrupted, actor, command("manual note"), 60)
+        feed::prepare_note(&mut interrupted, actor, command("manual note"), 60, &cipher)
             .await
             .unwrap()
     else {
@@ -471,25 +484,25 @@ async fn note_command_and_feed_publish_one_committed_result() {
     };
     interrupted.rollback().await.unwrap();
     assert!(
-        scheduled_postgres::notes::read(&pool, actor, uncommitted.resource)
+        scheduled_postgres::notes::read(&pool, actor, uncommitted.resource, &cipher)
             .await
             .unwrap()
             .is_none()
     );
-    let outcome = feed::create_note(&pool, actor, command("manual note"), 60)
+    let outcome = feed::create_note(&pool, actor, command("manual note"), 60, &cipher)
         .await
         .unwrap();
     let Outcome::Accepted(receipt) = outcome else {
         panic!("note command did not commit");
     };
     assert_eq!(
-        feed::create_note(&pool, actor, command("manual note"), 60)
+        feed::create_note(&pool, actor, command("manual note"), 60, &cipher)
             .await
             .unwrap(),
         outcome
     );
     assert_eq!(
-        feed::create_note(&pool, actor, command("different body"), 60)
+        feed::create_note(&pool, actor, command("different body"), 60, &cipher)
             .await
             .unwrap(),
         Outcome::Changed
@@ -578,4 +591,80 @@ async fn note_command_and_feed_publish_one_committed_result() {
         Some("42501")
     );
     tx.rollback().await.unwrap();
+    let mut tx = actor
+        .begin(&pool, Purpose::ManualRead)
+        .await
+        .unwrap()
+        .unwrap();
+    let encrypted: Vec<u8> =
+        sqlx::query_scalar("SELECT ciphertext FROM scheduled_tenants.personal_record WHERE id=$1")
+            .bind(receipt.resource)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert!(
+        !encrypted
+            .windows(b"manual note".len())
+            .any(|part| part == b"manual note")
+    );
+    tx.commit().await.unwrap();
+    assert!(
+        scheduled_postgres::notes::erase_payload(&pool, actor, receipt.resource)
+            .await
+            .unwrap()
+    );
+    assert!(
+        scheduled_postgres::notes::read(&pool, actor, receipt.resource, &cipher)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        scheduled_postgres::audit::note_transition(&pool, actor, receipt.operation)
+            .await
+            .unwrap(),
+        Some(audit),
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn erased_note_key_conceals_the_source_and_its_excerpt() {
+    use scheduled_postgres::notes::{erase_payload, read};
+    let pool = pool().await;
+    let cipher = cipher();
+    let owner = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x11),
+        device: Uuid::from_u128(0x11),
+        membership_epoch: 2,
+        device_epoch: 4,
+    };
+    let guest = Actor {
+        principal: Uuid::from_u128(0x33),
+        device: Uuid::from_u128(0x33),
+        membership_epoch: 1,
+        device_epoch: 1,
+        ..owner
+    };
+    let source = Uuid::from_u128(0x61);
+    let excerpt = Uuid::from_u128(0x62);
+    assert_eq!(
+        read(&pool, guest, excerpt, &cipher)
+            .await
+            .unwrap()
+            .unwrap()
+            .body,
+        "Erasable excerpt"
+    );
+    assert!(!erase_payload(&pool, guest, source).await.unwrap());
+    assert!(erase_payload(&pool, owner, source).await.unwrap());
+    assert!(!erase_payload(&pool, owner, source).await.unwrap());
+    assert!(
+        read(&pool, guest, excerpt, &cipher)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(read(&pool, owner, source, &cipher).await.unwrap().is_none());
 }

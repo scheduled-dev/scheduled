@@ -30,10 +30,11 @@ services:
       SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
       SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
       SCHEDULED_DATABASE_URL_FILE: /run/secrets/application_url
+      SCHEDULED_NOTE_ENCRYPTION_KEY_FILE: /run/secrets/note_encryption_key
     command: [/fixture/scheduled-api, --check-fixture-readiness]
     volumes:
       - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
-    secrets: [application_url]
+    secrets: [application_url, note_encryption_key]
     networks: [fixture]
     read_only: true
 
@@ -58,10 +59,11 @@ services:
       SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
       SCHEDULED_DATABASE_URL_FILE: /run/secrets/application_url
       SCHEDULED_ENROLLMENT_DATABASE_URL_FILE: /run/secrets/enrollment_url
+      SCHEDULED_NOTE_ENCRYPTION_KEY_FILE: /run/secrets/note_encryption_key
     volumes:
       - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
     command: [/fixture/scheduled-test-enrollment, --ignored]
-    secrets: [application_url, enrollment_url]
+    secrets: [application_url, enrollment_url, note_encryption_key]
     networks: [fixture]
     tmpfs: [/tmp]
     read_only: true
@@ -128,3 +130,5 @@ secrets:
     file: ${SCHEDULED_FIXTURE_ENROLLMENT_PASSWORD_FILE:?Set the isolated enrollment credential file}
   enrollment_url:
     file: ${SCHEDULED_FIXTURE_ENROLLMENT_URL_FILE:?Set the isolated enrollment connection file}
+  note_encryption_key:
+    file: ${SCHEDULED_FIXTURE_NOTE_KEY_FILE:?Set the isolated note key file}

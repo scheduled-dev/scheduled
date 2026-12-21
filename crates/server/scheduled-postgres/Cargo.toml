@@ -7,9 +7,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+hex = "0.4"
+ring = "0.17"
 sqlx = { version = "=0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring", "uuid"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

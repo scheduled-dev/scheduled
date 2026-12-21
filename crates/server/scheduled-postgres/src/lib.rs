@@ -4,6 +4,7 @@ pub mod audit;
 pub mod budget;
 pub mod feed;
 pub mod notes;
+pub mod payload;
 pub mod processors;
 pub mod revocation;
 pub mod tenant;

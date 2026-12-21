@@ -64,6 +64,9 @@ pub(crate) async fn serve_gateway() -> Result<(), Error> {
         protected("SCHEDULED_TLS_KEY_FILE")?.as_bytes(),
     )?;
     let state = gateway::Gateway {
+        note_cipher: std::sync::Arc::new(scheduled_postgres::payload::PayloadCipher::from_hex(
+            &protected("SCHEDULED_NOTE_ENCRYPTION_KEY_FILE")?,
+        )?),
         installation: setting("SCHEDULED_INSTALLATION_ID")?,
         session_seconds: i64::from(bounded("SCHEDULED_SESSION_TTL_S", 900)?),
         request_timeout: Duration::from_millis(u64::from(bounded(

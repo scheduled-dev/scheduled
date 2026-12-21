@@ -36,7 +36,7 @@ cleanup() {
     if [[ -f "$run/env" ]]; then
         "${compose[@]}" --profile optional --profile probe --profile enrollment down --volumes --remove-orphans
     fi
-    rm -f -- "$run/env" "$run/database_password" "$run/application_password" "$run/application_url" "$run/enrollment_password" "$run/enrollment_url"
+    rm -f -- "$run/env" "$run/database_password" "$run/application_password" "$run/application_url" "$run/enrollment_password" "$run/enrollment_url" "$run/note_encryption_key"
     rmdir -- "$run"
 }
 trap cleanup EXIT
@@ -49,9 +49,8 @@ docker --context "$context" run --rm \
     --workdir /review "$image" cargo build --locked -p scheduled-api -p scheduled-connectors
 if [[ "$lane" != foundation ]]; then
     case "$lane" in
-        tenant) tests=(-p scheduled-postgres --test tenant); artifacts=(tenant) ;;
+        tenant | authority) tests=(-p scheduled-postgres -p scheduled-api); artifacts=(tenant scheduled-api) ;;
         enrollment | four-company) tests=(-p scheduled-api --bin scheduled-api); artifacts=(scheduled-api) ;;
-        authority) tests=(-p scheduled-postgres -p scheduled-api); artifacts=(tenant scheduled-api) ;;
     esac
     rustflags=
     build_profile=/dev/null
@@ -105,14 +104,25 @@ if [[ "$lane" != foundation ]]; then
     "${sql[@]}" < tests/authority/share-seed.sql
     "${sql[@]}" < tests/authority/processor-seed.sql
     "${sql[@]}" < tests/authority/budget-seed.sql
+    four_company=false
+    seed_rows=11
     if [[ "$lane" == four-company ]]; then
         "${sql[@]}" < tests/authority/four-company-seed.sql
+        four_company=true
+        seed_rows=19
     fi
+    "${compose[@]}" run --rm -T --no-deps -e "SCHEDULED_FIXTURE_FOUR_COMPANY=$four_company" \
+        -e LLVM_PROFILE_FILE=/dev/null enrollment_probe /fixture/scheduled-test-enrollment \
+        --ignored --nocapture --exact qualification::seed_payloads::render_encrypted_fixtures \
+        | sed -n 's/^SCHEDULED_FIXTURE_SQL //p' > "$out/encrypted-fixture-seed.sql"
+    test "$(wc -l < "$out/encrypted-fixture-seed.sql" | tr -d ' ')" -eq "$seed_rows"
+    "${sql[@]}" < "$out/encrypted-fixture-seed.sql"
     if [[ "$lane" == tenant || "$lane" == authority ]]; then
+        "${sql[@]}" < tests/authority/audit-retention.sql
         run_probe api /fixture/scheduled-test-tenant --ignored
     fi
     if [[ "$lane" != tenant ]]; then
-        selectors=(--include-ignored --skip four_company)
+        selectors=(--include-ignored --skip four_company --skip render_encrypted_fixtures)
         if [[ "$lane" == four-company ]]; then
             selectors=(--ignored --exact qualification::four_company::companies_keep_authority_separate)
         fi

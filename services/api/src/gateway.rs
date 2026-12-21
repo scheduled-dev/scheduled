@@ -31,6 +31,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub(crate) struct Gateway {
     pub pool: PgPool,
+    pub note_cipher: Arc<scheduled_postgres::payload::PayloadCipher>,
     pub installation: Uuid,
     pub session_seconds: i64,
     pub request_timeout: Duration,
@@ -270,7 +271,7 @@ async fn note(
         let Some((actor, _)) = resolve_actor(&gateway, &peer, workspace).await? else {
             return Ok(None);
         };
-        scheduled_postgres::notes::read(&gateway.pool, actor, note).await
+        scheduled_postgres::notes::read(&gateway.pool, actor, note, &gateway.note_cipher).await
     })
     .await;
     match result {

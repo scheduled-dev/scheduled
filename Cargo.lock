@@ -1496,10 +1496,13 @@ dependencies = [
 name = "scheduled-postgres"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "ring",
  "sha2",
  "sqlx",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

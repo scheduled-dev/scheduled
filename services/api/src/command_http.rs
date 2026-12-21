@@ -126,7 +126,14 @@ pub(crate) async fn create_note(
             body: &note.body,
             subject: note.subject.map(|value| (value.id, value.version)),
         };
-        feed::create_note(&gateway.pool, actor, command, gateway.feed_cursor_ttl).await
+        feed::create_note(
+            &gateway.pool,
+            actor,
+            command,
+            gateway.feed_cursor_ttl,
+            &gateway.note_cipher,
+        )
+        .await
     })
     .await;
     match outcome {

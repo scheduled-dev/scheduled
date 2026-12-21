@@ -1,4 +1,4 @@
-use super::{exercise_operator, fixture_pool};
+use super::{exercise_operator, fixture_cipher, fixture_pool};
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, StatusCode, body::Bytes, client::conn::http1::SendRequest};
 use hyper_util::rt::TokioIo;
@@ -176,10 +176,11 @@ async fn check_connections(device: Uuid) {
             device_epoch: 4,
             ..foreign
         };
-        let note = scheduled_postgres::notes::read(&pool, foreign, Uuid::from_u128(1))
-            .await
-            .unwrap()
-            .unwrap();
+        let note =
+            scheduled_postgres::notes::read(&pool, foreign, Uuid::from_u128(1), &fixture_cipher())
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(note.body, "Second installation private");
     }
 }
