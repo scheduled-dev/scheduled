@@ -16,3 +16,11 @@ pub async fn connect(
         .connect(url)
         .await
 }
+
+pub async fn check_bootstrap(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM scheduled_runtime.bootstrap WHERE revision = 1)",
+    )
+    .fetch_one(pool)
+    .await
+}

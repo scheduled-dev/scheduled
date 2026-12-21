@@ -5,7 +5,9 @@ services:
       POSTGRES_USER: scheduled_fixture
       POSTGRES_DB: scheduled
       POSTGRES_PASSWORD_FILE: /run/secrets/database_password
-    secrets: [database_password]
+    secrets: [database_password, application_password]
+    volumes:
+      - ./initialize.sh:/docker-entrypoint-initdb.d/20-scheduled.sh:ro
     tmpfs:
       - /var/lib/postgresql/data
       - /var/run/postgresql
@@ -21,6 +23,80 @@ services:
     command: [server, start-dev, --ip, 0.0.0.0, --headless]
     networks: [fixture]
 
+  api:
+    profiles: [probe]
+    image: docker.io/library/rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa
+    environment:
+      SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
+      SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
+      SCHEDULED_DATABASE_URL_FILE: /run/secrets/application_url
+    command: [/fixture/scheduled-api, --check-fixture-readiness]
+    volumes:
+      - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
+    secrets: [application_url]
+    networks: [fixture]
+    read_only: true
+
+  connectors:
+    profiles: [probe]
+    image: docker.io/library/rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa
+    environment:
+      SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
+      SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
+      SCHEDULED_SYNC_ENABLED: ${SCHEDULED_SYNC_ENABLED:?Disable synchronization}
+    command: [/fixture/scheduled-connectors, --check-fixture-readiness]
+    volumes:
+      - ${SCHEDULED_FIXTURE_BIN_DIR:?Select the fixture build output}:/fixture:ro
+    network_mode: none
+    read_only: true
+
+  workflows:
+    profiles: [probe]
+    image: docker.io/library/python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+    environment:
+      SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
+      SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
+      SCHEDULED_TEMPORAL_ADDRESS: ${SCHEDULED_TEMPORAL_ADDRESS:?Select the fixture Temporal address}
+    command: [python, -B, /service/__main__.py, --check-fixture-readiness]
+    volumes:
+      - ../../services/workflows:/service:ro
+    networks: [fixture]
+    read_only: true
+
+  intelligence:
+    profiles: [optional]
+    image: docker.io/library/python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+    environment:
+      SCHEDULED_ENVIRONMENT: ${SCHEDULED_ENVIRONMENT:?Select the test profile}
+      SCHEDULED_EXTERNAL_EGRESS_ENABLED: ${SCHEDULED_EXTERNAL_EGRESS_ENABLED:?Disable external egress}
+      SCHEDULED_MODEL_ENABLED: ${SCHEDULED_MODEL_ENABLED:?Disable hosted models}
+      SCHEDULED_JEV_ENABLED: ${SCHEDULED_JEV_ENABLED:?Disable hosted embeddings}
+      SCHEDULED_VOICE_ENABLED: ${SCHEDULED_VOICE_ENABLED:?Disable hosted voice}
+    command: [python, -B, /service/__main__.py, --check-fixture-readiness]
+    volumes:
+      - ../../services/intelligence:/service:ro
+    network_mode: none
+    read_only: true
+
+  redis:
+    profiles: [optional]
+    image: docker.io/library/redis:7.4.7-alpine@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf
+    command: [redis-server, --save, '', --appendonly, 'no']
+    networks: [fixture]
+
+  qdrant:
+    profiles: [optional]
+    image: docker.io/qdrant/qdrant:v1.17.0@sha256:f1c7272cdac52b38c1a0e89313922d940ba50afd90d593a1605dbbc214e66ffb
+    environment:
+      QDRANT__TELEMETRY_DISABLED: 'true'
+    tmpfs: [/qdrant/storage]
+    networks: [fixture]
+
+  objects:
+    profiles: [optional]
+    image: docker.io/adobe/s3mock:4.11.0@sha256:cd49108c0094bc3f420b24bff354073032a9ec1a6f4cc89f8e8f483a308cf99e
+    networks: [fixture]
+
 networks:
   fixture:
     internal: true
@@ -28,3 +104,7 @@ networks:
 secrets:
   database_password:
     file: ${SCHEDULED_FIXTURE_DATABASE_PASSWORD_FILE:?Set the isolated fixture credential file}
+  application_password:
+    file: ${SCHEDULED_FIXTURE_APPLICATION_PASSWORD_FILE:?Set the isolated application credential file}
+  application_url:
+    file: ${SCHEDULED_FIXTURE_APPLICATION_URL_FILE:?Set the isolated application connection file}

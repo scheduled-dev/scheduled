@@ -5,3 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+scheduled-postgres = { path = "../../crates/server/scheduled-postgres" }
+tokio = { version = "1", features = ["macros", "rt"] }

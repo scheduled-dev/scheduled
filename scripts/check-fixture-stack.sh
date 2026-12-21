@@ -1,0 +1,68 @@
+#!/bin/bash
+set -euo pipefail
+
+out="${EXTBUILD_OUTPUT_DIR:-$PWD/target/local-stack}"
+context="${SCHEDULED_FIXTURE_DOCKER_CONTEXT:-$(docker context show)}"
+endpoint=$(docker context inspect "$context" --format '{{.Endpoints.docker.Host}}')
+case "$endpoint" in
+    unix://*) ;;
+    *) printf '%s\n' 'The fixture stack requires a local Unix Docker endpoint.' >&2; exit 3 ;;
+esac
+if [[ "$context" == orbstack ]] && command -v extbuild >/dev/null 2>&1; then
+    admission=$(extbuild storage check --consumer orbstack --format json)
+    registered=$(jq -er 'select(.status == "ok" and .data.exists) | .data.path' <<<"$admission")
+    test "$(orb config get data_dir)" = "$registered"
+fi
+
+umask 077
+base="$HOME/.config/scheduled-dev/test"
+mkdir -p "$base" "$out"
+run=$(mktemp -d "$base/fixture.XXXXXXXX")
+suffix=$(printf '%s' "${run##*.}" | tr '[:upper:]' '[:lower:]')
+project="scheduled-fixture-$suffix"
+compose=(env -i "PATH=$PATH" "HOME=$HOME" "DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}" docker --context "$context" compose --project-name "$project" --env-file "$run/env" -f infra/local/compose.yml)
+cleanup() {
+    if [[ -f "$run/env" ]]; then
+        "${compose[@]}" --profile optional --profile probe down --volumes --remove-orphans
+    fi
+    rm -f -- "$run/env" "$run/database_password" "$run/application_password" "$run/application_url"
+    rmdir -- "$run"
+}
+trap cleanup EXIT
+
+image='docker.io/library/rust:1.99.0-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa'
+docker --context "$context" run --rm \
+    --mount "type=bind,src=$PWD,dst=/review,readonly" \
+    --mount "type=bind,src=$out,dst=/output" \
+    --env CARGO_HOME=/output/cargo --env CARGO_TARGET_DIR=/output/target \
+    --workdir /review "$image" cargo build --locked -p scheduled-api -p scheduled-connectors
+python3 -B scripts/fixture-profile.py "$run" "$out/target/debug"
+"${compose[@]}" --profile optional --profile probe config --quiet
+status=0
+result=$("${compose[@]}" run --rm -T --no-deps api 2>&1) || status=$?
+if [[ "$status" -ne 3 || "$result" != *'{"core":"unready"}'* ]]; then
+    printf '%s\n' "$result" >&2
+    exit 1
+fi
+printf '%s\n' '{"core":"unready","case":"before-store-initialization"}'
+
+"${compose[@]}" up -d --wait --wait-timeout 90 database temporal
+for attempt in {1..30}; do
+    if "${compose[@]}" exec -T temporal temporal operator cluster health --address 127.0.0.1:7233; then
+        break
+    fi
+    if [[ "$attempt" -eq 30 ]]; then
+        exit 3
+    fi
+    sleep 1
+done
+"${compose[@]}" run --rm -T --no-deps api
+"${compose[@]}" run --rm -T --no-deps workflows
+"${compose[@]}" run --rm -T --no-deps connectors
+
+"${compose[@]}" up -d --wait --wait-timeout 60 redis qdrant objects
+"${compose[@]}" run --rm -T --no-deps intelligence
+"${compose[@]}" exec -T redis redis-cli ping
+"${compose[@]}" stop redis qdrant objects
+"${compose[@]}" run --rm -T --no-deps api
+printf '%s\n' '{"case":"optional-services-unavailable","core":"ready"}'

@@ -12,7 +12,7 @@ doctor-macos:
     sh tools/doctor.sh macos
 
 dev:
-    @sh tools/require-lane.sh 'Synthetic service startup'
+    bash scripts/check-fixture-stack.sh
 
 dev-macos:
     @sh tools/require-lane.sh 'Mac test API'
@@ -43,7 +43,7 @@ test:
     python3 -B config/generate-examples.py --check
 
 test-integration:
-    @sh tools/require-lane.sh 'Synthetic integration suite'
+    bash scripts/check-fixture-stack.sh
 
 test-e2e:
     @sh tools/require-lane.sh 'End-to-end suite'
