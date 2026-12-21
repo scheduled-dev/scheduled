@@ -82,6 +82,7 @@ if [[ "$lane" != foundation ]]; then
     "${sql[@]}" < tests/authority/actor-seed.sql
     "${sql[@]}" < tests/authority/share-seed.sql
     "${sql[@]}" < tests/authority/processor-seed.sql
+    "${sql[@]}" < tests/authority/budget-seed.sql
     if [[ "$lane" != enrollment ]]; then
         "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
     fi

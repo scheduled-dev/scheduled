@@ -1,3 +1,4 @@
+use scheduled_postgres::budget::{self, Priority, Settlement, State, Unit};
 use scheduled_postgres::feed::{self, NoteCommand, Outcome, Read};
 use scheduled_postgres::processors::{self, Admission, Decision, Destination};
 use scheduled_postgres::tenant::{Actor, Purpose, Tenant};
@@ -14,6 +15,10 @@ fn scope(installation: u128, workspace: u128) -> Tenant {
 }
 
 async fn pool() -> PgPool {
+    pool_with_limit(1).await
+}
+
+async fn pool_with_limit(limit: u32) -> PgPool {
     assert_eq!(
         std::env::var("SCHEDULED_ENVIRONMENT").as_deref(),
         Ok("test")
@@ -24,9 +29,118 @@ async fn pool() -> PgPool {
     );
     let path = std::env::var_os("SCHEDULED_DATABASE_URL_FILE").unwrap();
     let database_url = std::fs::read_to_string(path).unwrap();
-    scheduled_postgres::connect(database_url.trim(), NonZeroU32::MIN, Duration::from_secs(3))
+    scheduled_postgres::connect(
+        database_url.trim(),
+        NonZeroU32::new(limit).unwrap(),
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("fixture database available")
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated authority fixture"]
+async fn parallel_reservations_preserve_live_capacity_and_unknown_billing() {
+    let pool = pool_with_limit(6).await;
+    let actor = Actor {
+        tenant: scope(1, 1),
+        principal: Uuid::from_u128(0x11),
+        device: Uuid::from_u128(0x11),
+        membership_epoch: 2,
+        device_epoch: 4,
+    };
+    let ids = [
+        Uuid::from_u128(0xa1),
+        Uuid::from_u128(0xa2),
+        Uuid::from_u128(0xa3),
+    ];
+    let background = [(Unit::NanoUsd, 35), (Unit::ModelTokens, 20)];
+    let (a, b, c) = tokio::join!(
+        budget::reserve(&pool, actor, ids[0], Priority::Background, &background),
+        budget::reserve(&pool, actor, ids[1], Priority::Background, &background),
+        budget::reserve(&pool, actor, ids[2], Priority::Background, &background),
+    );
+    let admitted = ids
+        .into_iter()
+        .zip([a, b, c])
+        .filter_map(|(id, result)| (result.unwrap() == State::Reserved).then_some(id))
+        .collect::<Vec<_>>();
+    assert_eq!(admitted.len(), 2);
+    let live_id = Uuid::from_u128(0xa4);
+    let live = [(Unit::NanoUsd, 30), (Unit::ModelTokens, 10)];
+    assert_eq!(
+        budget::reserve(&pool, actor, live_id, Priority::Live, &live)
+            .await
+            .unwrap(),
+        State::Reserved
+    );
+    assert_eq!(
+        budget::reserve(&pool, actor, live_id, Priority::Live, &live)
+            .await
+            .unwrap(),
+        State::Reserved
+    );
+    assert_eq!(
+        budget::reserve(&pool, actor, live_id, Priority::Live, &background)
+            .await
+            .unwrap(),
+        State::Conflict
+    );
+
+    assert_eq!(
+        budget::settle(
+            &pool,
+            actor,
+            admitted[0],
+            Settlement::Confirmed(&[(Unit::NanoUsd, 36), (Unit::ModelTokens, 20)]),
+        )
         .await
-        .expect("fixture database available")
+        .unwrap(),
+        State::Unknown
+    );
+    assert_eq!(
+        budget::settle(&pool, actor, admitted[0], Settlement::BillingUnknown)
+            .await
+            .unwrap(),
+        State::Unknown
+    );
+    assert_eq!(
+        budget::settle(&pool, actor, admitted[0], Settlement::Cancel)
+            .await
+            .unwrap(),
+        State::Unknown
+    );
+    assert_eq!(
+        budget::settle(&pool, actor, admitted[1], Settlement::Cancel)
+            .await
+            .unwrap(),
+        State::Cancelled
+    );
+    assert!(
+        scheduled_postgres::notes::read(&pool, actor, Uuid::from_u128(1))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut tx = actor
+        .begin(&pool, Purpose::ManualRead)
+        .await
+        .unwrap()
+        .unwrap();
+    let amounts: Vec<i64> =
+        sqlx::query_scalar("SELECT reserved FROM scheduled_tenants.processing_budget ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(amounts, [65, 65, 30, 30]);
+    let cancelled: bool = sqlx::query_scalar(
+        "SELECT cancel_requested FROM scheduled_tenants.budget_reservation WHERE id=$1",
+    )
+    .bind(admitted[0])
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(cancelled);
 }
 
 async fn visible(connection: &mut PgConnection) -> Vec<String> {
