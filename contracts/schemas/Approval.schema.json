@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "properties": {
+    "digest": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "nonce": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9_.:-]+$"
+    },
+    "expires": {
+      "type": "string",
+      "maxLength": 30,
+      "minLength": 1,
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "userPresenceSignature": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 1
+    },
+    "keyId": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9_.:-]+$"
+    }
+  },
+  "required": [
+    "digest",
+    "nonce",
+    "expires",
+    "userPresenceSignature",
+    "keyId"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

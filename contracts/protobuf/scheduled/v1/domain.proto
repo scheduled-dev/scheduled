@@ -1,0 +1,29 @@
+syntax = "proto3";
+package scheduled.v1;
+import "scheduled/v1/common.proto";
+
+service Domain {
+  rpc ReadScoped (ReadScopedRequest) returns (ReadScopedReply);
+  rpc ApplyTransition (ApplyTransitionRequest) returns (ApplyTransitionReply);
+}
+
+message ReadScopedRequest {
+  Invocation scope = 1;
+  repeated VersionRef resources = 2;
+  string projection = 3;
+  uint32 limit = 4;
+}
+message ReadScopedReply {
+  repeated VersionRef visible = 1;
+  repeated bytes json_rows = 2;
+  bool complete = 3;
+}
+message ApplyTransitionRequest {
+  Invocation scope = 1;
+  string command_ref = 2;
+  VersionRef base = 3;
+  string idempotency_key = 4;
+}
+message ApplyTransitionReply {
+  Applied applied = 1;
+}

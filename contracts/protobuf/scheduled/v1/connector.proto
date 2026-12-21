@@ -1,0 +1,32 @@
+syntax = "proto3";
+package scheduled.v1;
+import "scheduled/v1/common.proto";
+
+service Connector {
+  rpc PullPage (PullPageRequest) returns (PullPageReply);
+  rpc Dispatch (DispatchRequest) returns (DispatchReply);
+}
+
+message PullPageRequest {
+  Invocation scope = 1;
+  VersionRef source = 2;
+  uint64 generation = 3;
+  uint64 fence = 4;
+  string cursor_ref = 5;
+  uint32 max_objects = 6;
+}
+message PullPageReply {
+  string staged_page_ref = 1;
+  string next_cursor_ref = 2;
+  bool has_more = 3;
+}
+message DispatchRequest {
+  Invocation scope = 1;
+  VersionRef action = 2;
+  string immutable_claim_ref = 3;
+  string effect_key = 4;
+}
+message DispatchReply {
+  string receipt_ref = 1;
+  string disposition = 2;
+}

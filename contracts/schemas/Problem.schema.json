@@ -1,0 +1,73 @@
+{
+  "type": "object",
+  "properties": {
+    "type": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "pattern": "^urn:scheduled:error:"
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1
+    },
+    "status": {
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 599
+    },
+    "traceId": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9_.:-]+$"
+    },
+    "retryable": {
+      "type": "boolean"
+    },
+    "remedy": {
+      "enum": [
+        "sign_in",
+        "check_access",
+        "refresh",
+        "resnapshot",
+        "review",
+        "wait",
+        "reconnect",
+        "check_activity",
+        "stop",
+        "reduce_size"
+      ]
+    },
+    "code": {
+      "enum": [
+        "invalid_request",
+        "unauthenticated",
+        "denied",
+        "concealed",
+        "expired",
+        "stale",
+        "conflict",
+        "invalid",
+        "unavailable",
+        "throttled",
+        "indeterminate",
+        "changed_context",
+        "too_large",
+        "missing_version"
+      ]
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "traceId",
+    "retryable",
+    "remedy",
+    "code"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

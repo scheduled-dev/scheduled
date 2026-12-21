@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "authenticate.v1"
+    },
+    "ticket": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 1
+    },
+    "channel": {
+      "enum": [
+        "voice",
+        "interaction"
+      ]
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "type",
+    "ticket",
+    "channel",
+    "epoch"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

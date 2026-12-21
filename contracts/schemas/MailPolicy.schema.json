@@ -1,0 +1,472 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:scheduled:mail-policy:1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "workspace": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+    },
+    "binding": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+    },
+    "folders": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+      },
+      "uniqueItems": true
+    },
+    "fromInclusive": {
+      "$ref": "#/$defs/instant"
+    },
+    "toExclusive": {
+      "$ref": "#/$defs/instant"
+    },
+    "fallback": {
+      "enum": [
+        "deny",
+        "metadata",
+        "archive"
+      ]
+    },
+    "named": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "expression": {
+            "$ref": "#/$defs/expression"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "expression"
+        ]
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 128,
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "revision",
+    "workspace",
+    "binding",
+    "folders",
+    "fromInclusive",
+    "fallback",
+    "named",
+    "rules"
+  ],
+  "$defs": {
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "scope": {
+          "enum": [
+            "workspace",
+            "source"
+          ]
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "when": {
+          "$ref": "#/$defs/expression"
+        },
+        "except": {
+          "$ref": "#/$defs/expression"
+        },
+        "action": {
+          "enum": [
+            "deny",
+            "metadata",
+            "localOnly",
+            "review",
+            "quiet",
+            "route"
+          ]
+        },
+        "profile": {
+          "enum": [
+            "archive",
+            "meeting",
+            "customer",
+            "commitment"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "scope",
+        "priority",
+        "enabled",
+        "when",
+        "action"
+      ],
+      "if": {
+        "properties": {
+          "action": {
+            "const": "route"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "profile"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "profile"
+          ]
+        }
+      }
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "all": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          },
+          "required": [
+            "all"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "any": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/$defs/expression"
+              }
+            }
+          },
+          "required": [
+            "any"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "not": {
+              "$ref": "#/$defs/expression"
+            }
+          },
+          "required": [
+            "not"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,62}$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": [
+            "ref",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "direction"
+              ]
+            },
+            "op": {
+              "enum": [
+                "eq"
+              ]
+            },
+            "value": {
+              "enum": [
+                "in",
+                "out"
+              ]
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "folder",
+                "keyword",
+                "fromAddress",
+                "fromDomain",
+                "to",
+                "cc",
+                "bcc",
+                "recipient",
+                "listId",
+                "mime",
+                "language",
+                "threadTag"
+              ]
+            },
+            "op": {
+              "enum": [
+                "eq"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "subject",
+                "bodyNew",
+                "bodyAll",
+                "filename"
+              ]
+            },
+            "op": {
+              "enum": [
+                "contains",
+                "eq",
+                "prefix",
+                "pattern"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "header"
+              ]
+            },
+            "op": {
+              "enum": [
+                "eq",
+                "contains",
+                "prefix"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9-]{1,63}$"
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "hasAttachment",
+                "threadHasOpenRequest"
+              ]
+            },
+            "op": {
+              "enum": [
+                "eq"
+              ]
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "receivedAt",
+                "sentAt"
+              ]
+            },
+            "op": {
+              "enum": [
+                "gte",
+                "lt"
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/instant"
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "enum": [
+                "sizeBytes"
+              ]
+            },
+            "op": {
+              "enum": [
+                "gte",
+                "lt"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "field",
+            "op",
+            "value"
+          ]
+        }
+      ]
+    }
+  }
+}

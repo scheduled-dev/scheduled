@@ -1,0 +1,20 @@
+syntax = "proto3";
+package scheduled.v1;
+import "scheduled/v1/common.proto";
+
+service WorkflowBridge {
+  rpc StartOrSignal (StartOrSignalRequest) returns (StartOrSignalReply);
+}
+
+message StartOrSignalRequest {
+  Invocation scope = 1;
+  string workflow_kind = 2;
+  string generation_id = 3;
+  string event_id = 4;
+  VersionRef subject = 5;
+  string event_ref = 6;
+}
+message StartOrSignalReply {
+  string workflow_id = 1;
+  string accepted_event_id = 2;
+}

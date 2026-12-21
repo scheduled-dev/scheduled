@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "claims",
+    "uncertain"
+  ],
+  "properties": {
+    "claims": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "part",
+          "quote",
+          "fields"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "meeting_request",
+              "change",
+              "withdrawal",
+              "acceptance",
+              "decline",
+              "request",
+              "commitment",
+              "completion",
+              "question",
+              "other"
+            ]
+          },
+          "part": {
+            "type": "string",
+            "pattern": "^p[1-9][0-9]?$"
+          },
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "fields": {
+            "type": "array",
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "quote"
+              ],
+              "properties": {
+                "role": {
+                  "enum": [
+                    "actor",
+                    "addressee",
+                    "date",
+                    "zone",
+                    "duration",
+                    "participant_possible",
+                    "participant_required",
+                    "due",
+                    "negation",
+                    "condition",
+                    "reference",
+                    "place"
+                  ]
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 192
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "uncertain": {
+      "type": "boolean"
+    }
+  }
+}

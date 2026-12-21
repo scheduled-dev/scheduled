@@ -1,0 +1,74 @@
+{
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "command": {
+          "const": "replace"
+        },
+        "field": {
+          "enum": [
+            "actor",
+            "addressee",
+            "intent",
+            "date",
+            "time",
+            "zone",
+            "due",
+            "duration",
+            "participant",
+            "condition",
+            "commitment",
+            "status"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 4096,
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "required": [
+        "command",
+        "field",
+        "value",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "command": {
+          "enum": [
+            "retract",
+            "unlock"
+          ]
+        },
+        "field": {
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9_.:-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "required": [
+        "command",
+        "field",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

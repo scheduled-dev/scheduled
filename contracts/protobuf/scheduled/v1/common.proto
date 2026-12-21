@@ -1,0 +1,26 @@
+syntax = "proto3";
+package scheduled.v1;
+
+// Credentials stay in the transport. This envelope describes one scoped decision.
+message Invocation {
+  string invocation_id = 1;
+  string workspace_id = 2;
+  string principal_id = 3;
+  string device_id = 4;
+  uint64 grant_epoch = 5;
+  uint64 policy_version = 6;
+  string purpose = 7;
+  string trace_id = 8;
+  int64 deadline_unix_ms = 9;
+  string authority_ref = 10;
+  reserved 11 to 15;
+}
+message VersionRef {
+  string id = 1;
+  uint64 version = 2;
+}
+message Applied {
+  string operation_id = 1;
+  VersionRef resource = 2;
+  string cursor = 3;
+}

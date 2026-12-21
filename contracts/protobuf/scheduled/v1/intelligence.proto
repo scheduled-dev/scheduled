@@ -1,0 +1,22 @@
+syntax = "proto3";
+package scheduled.v1;
+import "scheduled/v1/common.proto";
+
+service Intelligence {
+  rpc Propose (ProposeRequest) returns (ProposeReply);
+}
+
+message ProposeRequest {
+  Invocation scope = 1;
+  string role = 2;
+  repeated VersionRef evidence = 3;
+  string context_bundle_ref = 4;
+  string reservation_ref = 5;
+  bool interactive = 6;
+}
+message ProposeReply {
+  string proposal_ref = 1;
+  repeated VersionRef evidence = 2;
+  bool requires_review = 3;
+  string attempt_ref = 4;
+}

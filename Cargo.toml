@@ -3,6 +3,7 @@ members = [
     "crates/client/scheduled-client",
     "crates/core/scheduled-types",
     "crates/server/scheduled-postgres",
+    "crates/support/scheduled-contracts",
     "services/api",
     "services/connectors",
 ]

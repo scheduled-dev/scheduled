@@ -1,0 +1,79 @@
+{
+  "type": "object",
+  "properties": {
+    "review": {
+      "type": "object",
+      "properties": {
+        "proposal": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[a-zA-Z0-9_.:-]+$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "id",
+            "version"
+          ],
+          "additionalProperties": false
+        },
+        "materialRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "transition": {
+          "enum": [
+            "new",
+            "changed",
+            "withdrawal"
+          ]
+        }
+      },
+      "required": [
+        "proposal",
+        "materialRevision",
+        "transition"
+      ],
+      "additionalProperties": false
+    },
+    "phase": {
+      "enum": [
+        "reserve",
+        "commit"
+      ]
+    },
+    "reservation": {
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[a-zA-Z0-9_.:-]+$"
+    }
+  },
+  "required": [
+    "review",
+    "phase"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "phase": {
+        "const": "commit"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "reservation"
+    ]
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
