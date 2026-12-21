@@ -1,0 +1,14 @@
+/.env
+/.env.*
+!/.env.example
+!/.env.test.example
+!/.env.production.example
+/.venv/
+/target/
+/.build/
+/DerivedData/
+**/xcuserdata/
+/.beads/
+/specs/
+**/__pycache__/
+.DS_Store
