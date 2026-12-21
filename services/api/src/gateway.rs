@@ -301,6 +301,12 @@ fn identifier(value: &str) -> bool {
 pub(crate) fn problem(failure: Failure) -> Response {
     let body = failure.problem(Uuid::new_v4().to_string());
     let status = StatusCode::from_u16(body.status as u16).expect("contract status is valid");
+    if status.is_server_error() {
+        eprintln!(
+            "{{\"event\":\"gateway_failure\",\"traceId\":\"{}\",\"status\":{}}}",
+            body.trace_id, body.status
+        );
+    }
     (
         status,
         [

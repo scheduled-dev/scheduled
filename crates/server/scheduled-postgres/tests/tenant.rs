@@ -538,4 +538,44 @@ async fn note_command_and_feed_publish_one_committed_result() {
     .await
     .unwrap();
     assert_eq!(audit_and_outbox, (1, 1));
+    tx.commit().await.unwrap();
+    let audit = scheduled_postgres::audit::note_transition(&pool, actor, receipt.operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(audit.operation, receipt.operation);
+    assert_eq!(audit.resource, receipt.resource);
+    assert_eq!(audit.version, receipt.version);
+    assert_eq!(audit.device, actor.device);
+    assert_eq!(audit.grant_epoch, actor.membership_epoch);
+    assert!(audit.queued);
+    for viewer in [
+        other,
+        Actor {
+            device_epoch: 3,
+            ..actor
+        },
+    ] {
+        assert!(
+            scheduled_postgres::audit::note_transition(&pool, viewer, receipt.operation)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let mut tx = actor
+        .begin(&pool, Purpose::ManualWrite)
+        .await
+        .unwrap()
+        .unwrap();
+    let error = sqlx::query("DELETE FROM scheduled_tenants.domain_audit WHERE event_id=$1")
+        .bind(receipt.operation)
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
+    );
+    tx.rollback().await.unwrap();
 }

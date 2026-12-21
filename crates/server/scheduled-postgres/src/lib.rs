@@ -1,5 +1,6 @@
 //! PostgreSQL storage for the Scheduled server.
 
+pub mod audit;
 pub mod budget;
 pub mod feed;
 pub mod notes;

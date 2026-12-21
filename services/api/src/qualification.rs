@@ -334,6 +334,20 @@ async fn revocation(
         accepted
     );
     let accepted: serde_json::Value = serde_json::from_slice(&accepted).unwrap();
+    let rejected = Request::post(&note_path)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .header("idempotency-key", "fixture-rejected-secret-canary")
+        .body(Full::new(Bytes::from_static(
+            br#"{"body":"fixture-rejected-message-canary","unexpected":true}"#,
+        )))
+        .unwrap();
+    let rejected = sender.send_request(rejected).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let body = rejected.into_body().collect().await.unwrap().to_bytes();
+    let problem: scheduled_contracts::gateway::Problem = serde_json::from_slice(&body).unwrap();
+    assert!(Uuid::parse_str(&problem.trace_id).is_ok());
+    assert!(!std::str::from_utf8(&body).unwrap().contains("canary"));
     let query = Request::get(format!(
         "/api/v1/workspaces/{}/changes?cursor={}",
         actor.tenant.workspace,

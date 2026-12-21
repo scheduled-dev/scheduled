@@ -87,7 +87,18 @@ if [[ "$lane" != foundation ]]; then
         "${compose[@]}" run --rm -T --no-deps api /fixture/scheduled-test-tenant --ignored
     fi
     if [[ "$lane" != tenant ]]; then
-        "${compose[@]}" run --rm -T --no-deps enrollment_probe
+        status=0
+        "${compose[@]}" run --rm -T --no-deps enrollment_probe \
+            /fixture/scheduled-test-enrollment --include-ignored --nocapture > "$out/enrollment.log" 2>&1 || status=$?
+        "${compose[@]}" logs --no-color database > "$out/database.log"
+        if rg -q 'fixture-rejected-(message|secret)-canary|fixture-provider-stack|fixture-raw-payload' \
+            "$out/enrollment.log" "$out/database.log"; then
+            printf '%s\n' 'Rejected content reached a service log.' >&2
+            exit 1
+        fi
+        cat "$out/enrollment.log"
+        test "$status" -eq 0
+        printf '%s\n' '{"case":"rejected-content-log-canaries","result":"absent"}'
     fi
     exit 0
 fi
